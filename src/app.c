@@ -9,6 +9,11 @@ static void close_app_db(gpointer data) {
     if (data) sqlite3_close((sqlite3 *)data);
 }
 
+static void on_app_theme_changed(GObject *manager, gpointer user_data) {
+    (void)manager;
+    i18n_apply_glass_classes(GTK_WIDGET(user_data));
+}
+
 static void load_css(void) {
     GtkCssProvider *css = gtk_css_provider_new();
     gtk_css_provider_load_from_resource(css, "/com/chatapi/style.css");
@@ -54,9 +59,9 @@ void app_activate(GtkApplication *app, gpointer user_data) {
     g_object_set_data_full(G_OBJECT(window), "chatapi-db", db, close_app_db);
     g_object_set_data_full(G_OBJECT(window), "chatapi-session-store", session_store, g_object_unref);
     gtk_window_set_title(GTK_WINDOW(window), i18n_get("app_title"));
-    gtk_window_set_default_size(GTK_WINDOW(window), 800, 600);
+    gtk_window_set_default_size(GTK_WINDOW(window), 1000, 700);
     gtk_window_maximize(GTK_WINDOW(window));
-    gtk_widget_add_css_class(window, "content");
+    gtk_widget_add_css_class(window, "app-window");
 
     GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_widget_add_css_class(paned, "main-paned");
@@ -68,9 +73,15 @@ void app_activate(GtkApplication *app, gpointer user_data) {
 
     gtk_paned_set_start_child(GTK_PANED(paned), sidebar);
     gtk_paned_set_end_child(GTK_PANED(paned), chat);
-    gtk_paned_set_position(GTK_PANED(paned), 220);
+    gtk_paned_set_position(GTK_PANED(paned), 240);
 
     g_signal_connect(paned, "notify::position", G_CALLBACK(on_paned_position_changed), NULL);
+
+    i18n_apply_glass_classes(window);
+    g_signal_connect_object(i18n_get_manager(), "glass-changed",
+                            G_CALLBACK(on_app_theme_changed), window, 0);
+    g_signal_connect_object(i18n_get_manager(), "theme-changed",
+                            G_CALLBACK(on_app_theme_changed), window, 0);
 
     gtk_window_set_child(GTK_WINDOW(window), paned);
     gtk_window_present(GTK_WINDOW(window));

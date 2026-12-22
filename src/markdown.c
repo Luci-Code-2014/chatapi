@@ -1,5 +1,6 @@
 #include "markdown.h"
 #include "syntax_highlight.h"
+#include "i18n.h"
 #include <md4c.h>
 #include <string.h>
 
@@ -7,6 +8,11 @@ typedef struct {
     gboolean ordered;
     int next_number;
 } MdListState;
+
+#define KBD_MARK_OPEN '\x01'
+#define KBD_MARK_CLOSE '\x02'
+#define KBD_OPEN_MARKUP "<span background=\"#4b5563\" foreground=\"#ffffff\" font_weight=\"bold\">"
+#define KBD_CLOSE_MARKUP "</span>"
 
 typedef struct {
     GtkWidget *root;
@@ -51,6 +57,102 @@ static void append_escaped(GString *out, const char *text, gsize len) {
     g_string_append(out, escaped);
     g_free(escaped);
     g_free(tmp);
+}
+
+static void append_escaped_with_kbd(GString *out, const char *text, gsize len) {
+    gsize start = 0;
+    for (gsize i = 0; i < len; i++) {
+        if (text[i] == KBD_MARK_OPEN || text[i] == KBD_MARK_CLOSE) {
+            if (i > start) append_escaped(out, text + start, i - start);
+            g_string_append(out, text[i] == KBD_MARK_OPEN ? KBD_OPEN_MARKUP : KBD_CLOSE_MARKUP);
+            start = i + 1;
+        }
+    }
+    if (start < len) append_escaped(out, text + start, len - start);
+}
+
+static void append_kbd_line(GString *out, const char *line, gsize len) {
+    gsize i = 0;
+    int inline_ticks = 0;
+    while (i < len) {
+        if (line[i] == '`') {
+            gsize run = 1;
+            while (i + run < len && line[i + run] == '`') run++;
+            if (inline_ticks == 0) inline_ticks = (int)run;
+            else if ((gsize)inline_ticks == run) inline_ticks = 0;
+            g_string_append_len(out, line + i, (gssize)run);
+            i += run;
+            continue;
+        }
+        if (inline_ticks == 0 && line[i] == '<') {
+            if (i + 4 <= len && g_ascii_strncasecmp(line + i, "<kbd", 4) == 0 &&
+                (i + 4 == len || line[i + 4] == '>' || line[i + 4] == ' ' || line[i + 4] == '\t' || line[i + 4] == '/')) {
+                gsize j = i + 4;
+                while (j < len && line[j] != '>') j++;
+                if (j < len) {
+                    g_string_append_c(out, KBD_MARK_OPEN);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            if (i + 5 <= len && g_ascii_strncasecmp(line + i, "</kbd", 5) == 0) {
+                gsize j = i + 5;
+                while (j < len && (line[j] == ' ' || line[j] == '\t')) j++;
+                if (j < len && line[j] == '>') {
+                    g_string_append_c(out, KBD_MARK_CLOSE);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        g_string_append_c(out, line[i]);
+        i++;
+    }
+}
+
+static char *preprocess_kbd(const char *markdown) {
+    GString *out = g_string_new(NULL);
+    gboolean in_fence = FALSE;
+    char fence_char = 0;
+    int fence_len = 0;
+    const char *p = markdown;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        gsize len = nl ? (gsize)(nl - p + 1) : strlen(p);
+        gsize content_len = (len > 0 && p[len - 1] == '\n') ? len - 1 : len;
+
+        gsize pos = 0;
+        int spaces = 0;
+        while (pos < content_len && p[pos] == ' ' && spaces < 4) {
+            pos++;
+            spaces++;
+        }
+        gboolean is_fence_line = FALSE;
+        if (pos < content_len && (p[pos] == '`' || p[pos] == '~')) {
+            char c = p[pos];
+            int run = 0;
+            while (pos + (gsize)run < content_len && p[pos + run] == c) run++;
+            if (run >= 3) {
+                is_fence_line = TRUE;
+                if (!in_fence) {
+                    in_fence = TRUE;
+                    fence_char = c;
+                    fence_len = run;
+                } else if (c == fence_char && run >= fence_len) {
+                    in_fence = FALSE;
+                }
+            }
+        }
+
+        if (in_fence || is_fence_line) {
+            g_string_append_len(out, p, (gssize)len);
+        } else {
+            append_kbd_line(out, p, content_len);
+            if (len > content_len) g_string_append_c(out, '\n');
+        }
+        p += len;
+    }
+    return g_string_free(out, FALSE);
 }
 
 static void append_entity(GString *out, const char *text, gsize len) {
@@ -303,6 +405,43 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             ctx->table_header_cell = (type == MD_BLOCK_TH);
             g_string_truncate(ctx->inline_markup, 0);
             break;
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION: {
+            flush_inline(ctx);
+            GtkWidget *footnotes = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            gtk_widget_add_css_class(footnotes, "md-footnotes");
+            gtk_box_append(GTK_BOX(current_parent(ctx)), footnotes);
+            push_parent(ctx, footnotes);
+            break;
+        }
+        case MD_BLOCK_FOOTNOTE_DEF: {
+            flush_inline(ctx);
+            const MD_BLOCK_FOOTNOTE_DEF_DETAIL *fd = (const MD_BLOCK_FOOTNOTE_DEF_DETAIL *)detail;
+            char *label = fd ? attribute_to_string(&fd->label) : g_strdup("");
+            g_strstrip(label);
+            char *marker_text = NULL;
+            if (label && *label) {
+                marker_text = g_strdup_printf("[%s]", label);
+            } else {
+                marker_text = g_strdup_printf("[%u]", fd ? fd->id : 0u);
+            }
+            g_free(label);
+
+            GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            gtk_widget_add_css_class(row, "md-footnote-item");
+            GtkWidget *marker = gtk_label_new(marker_text);
+            g_free(marker_text);
+            gtk_label_set_xalign(GTK_LABEL(marker), 0.0f);
+            gtk_widget_set_valign(marker, GTK_ALIGN_START);
+            gtk_widget_add_css_class(marker, "md-footnote-marker");
+            GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+            gtk_widget_set_hexpand(content, TRUE);
+            gtk_widget_add_css_class(content, "md-footnote-content");
+            gtk_box_append(GTK_BOX(row), marker);
+            gtk_box_append(GTK_BOX(row), content);
+            gtk_box_append(GTK_BOX(current_parent(ctx)), row);
+            push_parent(ctx, content);
+            break;
+        }
         default:
             break;
     }
@@ -364,6 +503,14 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             ctx->in_table_cell = FALSE;
             ctx->table_header_cell = FALSE;
             break;
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+            flush_inline(ctx);
+            pop_parent(ctx);
+            break;
+        case MD_BLOCK_FOOTNOTE_DEF:
+            flush_inline(ctx);
+            pop_parent(ctx);
+            break;
         default:
             break;
     }
@@ -421,6 +568,22 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
         case MD_SPAN_SUBSCRIPT:
             g_string_append(buf, "<sub>");
             break;
+        case MD_SPAN_FOOTNOTE_REF: {
+            const MD_SPAN_FOOTNOTE_REF_DETAIL *fd = (const MD_SPAN_FOOTNOTE_REF_DETAIL *)detail;
+            char *label = fd ? attribute_to_string(&fd->label) : g_strdup("");
+            g_strstrip(label);
+            char *escaped = g_markup_escape_text((label && *label) ? label : "", -1);
+            if (label && *label) {
+                g_string_append_printf(buf,
+                    "<sup><span foreground=\"#8ab4f8\">[%s]</span></sup>", escaped);
+            } else {
+                g_string_append_printf(buf,
+                    "<sup><span foreground=\"#8ab4f8\">[%u]</span></sup>", fd ? fd->id : 0u);
+            }
+            g_free(escaped);
+            g_free(label);
+            break;
+        }
         default:
             break;
     }
@@ -492,10 +655,253 @@ static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *us
             append_entity(ctx->inline_markup, text, size);
             break;
         default:
-            append_escaped(ctx->inline_markup, text, size);
+            append_escaped_with_kbd(ctx->inline_markup, text, size);
             break;
     }
     return 0;
+}
+
+static void render_markdown_fragment(GtkWidget *parent, const char *markdown) {
+    if (!parent || !markdown || !*markdown) return;
+
+    MdCtx ctx = {0};
+    ctx.root = parent;
+    ctx.parent_stack = g_ptr_array_new();
+    ctx.inline_markup = g_string_new(NULL);
+    ctx.code_buf = g_string_new(NULL);
+    ctx.list_stack = g_array_new(FALSE, FALSE, sizeof(MdListState));
+    g_ptr_array_add(ctx.parent_stack, parent);
+
+    MD_PARSER parser = {0};
+    parser.abi_version = 0;
+    parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
+                   MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML | MD_FLAG_FOOTNOTES;
+    parser.enter_block = on_enter_block;
+    parser.leave_block = on_leave_block;
+    parser.enter_span = on_enter_span;
+    parser.leave_span = on_leave_span;
+    parser.text = on_text;
+
+    char *prepared = preprocess_kbd(markdown);
+    md_parse(prepared, (MD_SIZE)strlen(prepared), &parser, &ctx);
+    g_free(prepared);
+
+    g_free(ctx.code_lang);
+    g_string_free(ctx.inline_markup, TRUE);
+    g_string_free(ctx.code_buf, TRUE);
+    g_array_free(ctx.list_stack, TRUE);
+    g_ptr_array_free(ctx.parent_stack, TRUE);
+}
+
+static GRegex *get_details_open_regex(void) {
+    static GRegex *re = NULL;
+    if (!re) {
+        re = g_regex_new("(?i)<details\\b[^>]*>", G_REGEX_OPTIMIZE, 0, NULL);
+    }
+    return re;
+}
+
+static GRegex *get_details_tag_regex(void) {
+    static GRegex *re = NULL;
+    if (!re) {
+        re = g_regex_new("(?i)<details\\b[^>]*>|</details\\s*>", G_REGEX_OPTIMIZE, 0, NULL);
+    }
+    return re;
+}
+
+static GRegex *get_summary_regex(void) {
+    static GRegex *re = NULL;
+    if (!re) {
+        re = g_regex_new("^\\s*<summary\\b[^>]*>([\\s\\S]*?)</summary\\s*>",
+                         G_REGEX_CASELESS | G_REGEX_DOTALL | G_REGEX_OPTIMIZE, 0, NULL);
+    }
+    return re;
+}
+
+static gboolean position_in_code_fence(const char *markdown, gint pos) {
+    gboolean in_fence = FALSE;
+    char fence_char = 0;
+    int fence_len = 0;
+    gint i = 0;
+    while (markdown[i] && i < pos) {
+        gint line_start = i;
+        while (markdown[i] && markdown[i] != '\n') i++;
+        gint line_end = i;
+        if (markdown[i] == '\n') i++;
+
+        gint p = line_start;
+        int spaces = 0;
+        while (p < line_end && markdown[p] == ' ' && spaces < 4) {
+            p++;
+            spaces++;
+        }
+        if (p < line_end && (markdown[p] == '`' || markdown[p] == '~')) {
+            char c = markdown[p];
+            int run = 0;
+            while (p + run < line_end && markdown[p + run] == c) run++;
+            if (run >= 3) {
+                if (!in_fence) {
+                    in_fence = TRUE;
+                    fence_char = c;
+                    fence_len = run;
+                } else if (c == fence_char && run >= fence_len) {
+                    in_fence = FALSE;
+                }
+            }
+        }
+    }
+    return in_fence;
+}
+
+static void render_markdown_with_details(GtkWidget *parent, const char *markdown);
+
+static void render_details_block(GtkWidget *parent, const char *open_tag,
+                                 const char *inner) {
+    const char *summary_text = NULL;
+    char *summary_alloc = NULL;
+    char *body = NULL;
+
+    const char *inner_start = inner;
+    GMatchInfo *summary_match = NULL;
+    g_regex_match(get_summary_regex(), inner, 0, &summary_match);
+    if (summary_match && g_match_info_matches(summary_match)) {
+        gint ss = -1, se = -1, ms = -1, me = -1;
+        if (g_match_info_fetch_pos(summary_match, 1, &ss, &se) && ss >= 0 && se >= 0) {
+            summary_alloc = g_strndup(inner + ss, (gsize)(se - ss));
+            g_strstrip(summary_alloc);
+            summary_text = summary_alloc;
+        }
+        if (g_match_info_fetch_pos(summary_match, 0, &ms, &me) && ms >= 0) {
+            inner_start = inner + me;
+        }
+    }
+    if (summary_match) g_match_info_free(summary_match);
+
+    body = g_strdup(inner_start);
+    g_strstrip(body);
+
+    GtkWidget *expander = gtk_expander_new(NULL);
+    gtk_widget_add_css_class(expander, "md-details");
+    GtkWidget *summary_label = gtk_label_new((summary_text && *summary_text)
+        ? summary_text
+        : i18n_get("details"));
+    gtk_label_set_xalign(GTK_LABEL(summary_label), 0.0f);
+    gtk_widget_add_css_class(summary_label, "md-summary");
+    gtk_expander_set_label_widget(GTK_EXPANDER(expander), summary_label);
+
+    char *tag_lower = g_ascii_strdown(open_tag ? open_tag : "", -1);
+    gboolean is_open = strstr(tag_lower, " open") || strstr(tag_lower, "\topen") ||
+                       strstr(tag_lower, "\nopen") || strstr(tag_lower, "<details open");
+    g_free(tag_lower);
+    gtk_expander_set_expanded(GTK_EXPANDER(expander), is_open);
+
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(content, "md-details-body");
+    if (*body) render_markdown_with_details(content, body);
+    gtk_expander_set_child(GTK_EXPANDER(expander), content);
+
+    gtk_box_append(GTK_BOX(parent), expander);
+    g_free(summary_alloc);
+    g_free(body);
+}
+
+static void render_markdown_with_details(GtkWidget *parent, const char *markdown) {
+    if (!parent || !markdown || !*markdown) return;
+
+    const char *cursor = markdown;
+    while (cursor && *cursor) {
+        const char *search = cursor;
+        gboolean found = FALSE;
+        GMatchInfo *open_match = NULL;
+        gint before_len = 0;
+        gint open_abs_start = 0, open_abs_end = 0;
+
+        while (*search) {
+            g_regex_match(get_details_open_regex(), search, 0, &open_match);
+            if (!open_match || !g_match_info_matches(open_match)) {
+                if (open_match) g_match_info_free(open_match);
+                open_match = NULL;
+                break;
+            }
+            gint os = -1, oe = -1;
+            g_match_info_fetch_pos(open_match, 0, &os, &oe);
+            gint abs_start = (gint)(search - markdown) + os;
+            if (position_in_code_fence(markdown, abs_start)) {
+                g_match_info_free(open_match);
+                open_match = NULL;
+                search += oe;
+                continue;
+            }
+            found = TRUE;
+            before_len = abs_start - (gint)(cursor - markdown);
+            open_abs_start = abs_start;
+            open_abs_end = (gint)(search - markdown) + oe;
+            break;
+        }
+
+        if (!found) {
+            if (open_match) g_match_info_free(open_match);
+            render_markdown_fragment(parent, cursor);
+            break;
+        }
+        if (before_len > 0) {
+            char *before = g_strndup(cursor, (gsize)before_len);
+            render_markdown_fragment(parent, before);
+            g_free(before);
+        }
+        if (open_match) {
+            g_match_info_free(open_match);
+            open_match = NULL;
+        }
+
+        int depth = 1;
+        gint close_abs_start = -1, close_abs_end = -1;
+        const char *tag_search = markdown + open_abs_end;
+        while (*tag_search) {
+            GMatchInfo *tag_match = NULL;
+            g_regex_match(get_details_tag_regex(), tag_search, 0, &tag_match);
+            if (!tag_match || !g_match_info_matches(tag_match)) {
+                if (tag_match) g_match_info_free(tag_match);
+                break;
+            }
+            gint ts = -1, te = -1;
+            g_match_info_fetch_pos(tag_match, 0, &ts, &te);
+            gint abs_start = (gint)(tag_search - markdown) + ts;
+            gint abs_end = (gint)(tag_search - markdown) + te;
+            if (position_in_code_fence(markdown, abs_start)) {
+                g_match_info_free(tag_match);
+                tag_search += te;
+                continue;
+            }
+            gboolean is_close = (markdown[abs_start] == '<' &&
+                                 abs_start + 1 < abs_end &&
+                                 markdown[abs_start + 1] == '/');
+            if (is_close) depth--;
+            else depth++;
+            g_match_info_free(tag_match);
+            if (depth == 0) {
+                close_abs_start = abs_start;
+                close_abs_end = abs_end;
+                break;
+            }
+            tag_search += te;
+        }
+
+        if (close_abs_start < 0) {
+            render_markdown_fragment(parent, markdown + open_abs_start);
+            break;
+        }
+
+        char *open_tag = g_strndup(markdown + open_abs_start,
+                                   (gsize)(open_abs_end - open_abs_start));
+        char *inner = g_strndup(markdown + open_abs_end,
+                                (gsize)(close_abs_start - open_abs_end));
+        render_details_block(parent, open_tag, inner);
+        g_free(open_tag);
+        g_free(inner);
+
+        cursor = markdown + close_abs_end;
+    }
 }
 
 GtkWidget *markdown_view_new(void) {
@@ -515,30 +921,5 @@ void markdown_view_set_markdown(GtkWidget *view, const char *markdown) {
     }
 
     if (!markdown || !*markdown) return;
-
-    MdCtx ctx = {0};
-    ctx.root = view;
-    ctx.parent_stack = g_ptr_array_new();
-    ctx.inline_markup = g_string_new(NULL);
-    ctx.code_buf = g_string_new(NULL);
-    ctx.list_stack = g_array_new(FALSE, FALSE, sizeof(MdListState));
-    g_ptr_array_add(ctx.parent_stack, view);
-
-    MD_PARSER parser = {0};
-    parser.abi_version = 0;
-    parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
-                   MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML;
-    parser.enter_block = on_enter_block;
-    parser.leave_block = on_leave_block;
-    parser.enter_span = on_enter_span;
-    parser.leave_span = on_leave_span;
-    parser.text = on_text;
-
-    md_parse(markdown, (MD_SIZE)strlen(markdown), &parser, &ctx);
-
-    g_free(ctx.code_lang);
-    g_string_free(ctx.inline_markup, TRUE);
-    g_string_free(ctx.code_buf, TRUE);
-    g_array_free(ctx.list_stack, TRUE);
-    g_ptr_array_free(ctx.parent_stack, TRUE);
+    render_markdown_with_details(view, markdown);
 }

@@ -17,6 +17,10 @@
     "theme_system": "System",
     "theme_light": "Light",
     "theme_dark": "Dark",
+    "liquid_glass": "Liquid Glass (beta)",
+    "liquid_glass_off": "Off",
+    "liquid_glass_light": "Light",
+    "liquid_glass_high": "High",
     "general": "General",
     "font": "Font",
     "font_button": "Choose Font",
@@ -48,5 +52,7 @@
     "http_error_500": "Server error. Please try again later.",
     "http_error_503": "Server overloaded. Please try again later.",
     "http_error_504": "Gateway timeout. Please try again later.",
-    "http_error_unknown": "Request failed."
+    "http_error_unknown": "Request failed.",
+    "details": "Details",
+    "regenerate": "Regenerate"
 }

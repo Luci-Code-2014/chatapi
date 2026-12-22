@@ -23,6 +23,7 @@ static gboolean auto_scroll = TRUE;
 static gboolean scrolling_to_bottom = FALSE;
 static gboolean loading_session = FALSE;
 static guint load_scroll_generation = 0;
+static double last_scroll_max = -1.0;
 
 static void scroll_to_bottom(void) {
     if (!auto_scroll || !msg_box) return;
@@ -41,22 +42,37 @@ static void scroll_to_bottom(void) {
 
 static void on_msg_adjustment_value_changed(GtkAdjustment *adj, gpointer user_data) {
     (void)user_data;
-    if (scrolling_to_bottom || loading_session) return;
+    if (scrolling_to_bottom) return;
     double max_value = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
+    if (max_value < 0) max_value = 0;
+    if (last_scroll_max < 0 || max_value != last_scroll_max) {
+        last_scroll_max = max_value;
+        return;
+    }
     if (max_value <= 0) {
         auto_scroll = TRUE;
         return;
     }
     double value = gtk_adjustment_get_value(adj);
+    if (loading_session) {
+        if (value >= max_value - 4.0) {
+            auto_scroll = TRUE;
+            return;
+        }
+        loading_session = FALSE;
+        auto_scroll = FALSE;
+        return;
+    }
     auto_scroll = (value >= max_value - 4.0);
 }
 
 static void on_msg_adjustment_changed(GtkAdjustment *adj, gpointer user_data) {
     (void)user_data;
     if (loading_session) auto_scroll = TRUE;
-    if (!auto_scroll || scrolling_to_bottom) return;
     double max_value = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
     if (max_value < 0) max_value = 0;
+    last_scroll_max = max_value;
+    if (!auto_scroll || scrolling_to_bottom) return;
     scrolling_to_bottom = TRUE;
     gtk_adjustment_set_value(adj, max_value);
     scrolling_to_bottom = FALSE;
@@ -72,10 +88,31 @@ static void clear_msg_box(void) {
     }
 }
 
+static void on_regenerate_clicked(GtkButton *btn, gpointer user_data);
+
+static void add_regenerate_button(GtkWidget *body, int message_id) {
+    if (!body || message_id <= 0) return;
+    GtkWidget *item = g_object_get_data(G_OBJECT(body), "message-item");
+    if (!item || g_object_get_data(G_OBJECT(item), "regenerate-button")) return;
+
+    g_object_set_data(G_OBJECT(item), "message-id", GINT_TO_POINTER(message_id));
+    GtkWidget *btn = gtk_button_new_with_label(i18n_get("regenerate"));
+    gtk_widget_add_css_class(btn, "regenerate-btn");
+    gtk_widget_add_css_class(btn, "flat");
+    gtk_widget_set_halign(btn, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(btn, 2);
+    g_signal_connect(btn, "clicked", G_CALLBACK(on_regenerate_clicked), item);
+    gtk_box_append(GTK_BOX(item), btn);
+    g_object_set_data(G_OBJECT(item), "regenerate-button", btn);
+}
+
 static GtkWidget *append_message(const char *role, const char *content) {
     if (!msg_box) return NULL;
 
     gboolean is_user = g_strcmp0(role, "user") == 0;
+    GtkWidget *item = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_halign(item, is_user ? GTK_ALIGN_END : GTK_ALIGN_START);
+
     GtkWidget *bubble = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_halign(bubble, is_user ? GTK_ALIGN_END : GTK_ALIGN_START);
     gtk_widget_add_css_class(bubble, is_user ? "msg-user" : "msg-assistant");
@@ -95,14 +132,19 @@ static GtkWidget *append_message(const char *role, const char *content) {
         gtk_box_append(GTK_BOX(bubble), body);
     }
 
-    gtk_box_append(GTK_BOX(msg_box), bubble);
+    gtk_box_append(GTK_BOX(item), bubble);
+    g_object_set_data(G_OBJECT(body), "message-item", item);
+    gtk_box_append(GTK_BOX(msg_box), item);
     scroll_to_bottom();
     return body;
 }
 
-static void on_db_message(const char *role, const char *content, gpointer user_data) {
+static void on_db_message(int id, const char *role, const char *content, gpointer user_data) {
     (void)user_data;
-    append_message(role, content);
+    GtkWidget *body = append_message(role, content);
+    if (g_strcmp0(role, "assistant") == 0) {
+        add_regenerate_button(body, id);
+    }
 }
 
 static const char *http_status_reason(guint status) {
@@ -229,9 +271,6 @@ static gboolean finish_scroll_after_load(gpointer user_data) {
     if (generation != load_scroll_generation) return G_SOURCE_REMOVE;
     auto_scroll = TRUE;
     scroll_to_bottom();
-    loading_session = FALSE;
-    auto_scroll = TRUE;
-    scroll_to_bottom();
     return G_SOURCE_REMOVE;
 }
 
@@ -239,6 +278,7 @@ void chat_view_load_session(int session_id) {
     current_session_id = session_id;
     loading_session = TRUE;
     auto_scroll = TRUE;
+    last_scroll_max = -1.0;
     load_scroll_generation++;
     clear_msg_box();
     if (current_db && session_id > 0) {
@@ -303,7 +343,8 @@ static gboolean is_first_message(int session_id) {
     return first;
 }
 
-static void on_history_message(const char *role, const char *content, gpointer user_data) {
+static void on_history_message(int id, const char *role, const char *content, gpointer user_data) {
+    (void)id;
     JsonBuilder *jb = (JsonBuilder *)user_data;
     json_builder_begin_object(jb);
     json_builder_set_member_name(jb, "role");
@@ -473,7 +514,7 @@ static void pump_ui_events(void) {
     while (g_main_context_iteration(NULL, FALSE)) {}
 }
 
-static void stream_chat_response(GInputStream *stream, GString *content, GPtrArray *tool_calls) {
+static GtkWidget *stream_chat_response(GInputStream *stream, GString *content, GPtrArray *tool_calls) {
     GtkWidget *reply_view = NULL;
     gint64 last_render_time = 0;
     GDataInputStream *data_stream = g_data_input_stream_new(stream);
@@ -561,6 +602,7 @@ static void stream_chat_response(GInputStream *stream, GString *content, GPtrArr
         pump_ui_events();
     }
     g_object_unref(data_stream);
+    return reply_view;
 }
 
 static void handle_http_error_stream(GInputStream *stream, guint status) {
@@ -752,6 +794,141 @@ static JsonNode *build_tool_result_message(const char *tool_call_id, const char 
     return node;
 }
 
+static void generate_assistant_reply(const char *api_key, const char *sys_prompt,
+                                     const char *fallback_text, gboolean include_title_first) {
+    SoupSession *soup = soup_session_new();
+    GPtrArray *extra_messages = g_ptr_array_new_with_free_func((GDestroyNotify)json_node_free);
+
+    for (int round = 0; round < 5; round++) {
+        gboolean include_title = (round == 0 && include_title_first);
+        char *body = build_chat_request_body(sys_prompt, fallback_text, include_title, search_enabled, extra_messages);
+
+        SoupMessage *msg = soup_message_new("POST", "https://api.deepseek.com/chat/completions");
+        if (!msg) {
+            append_message("assistant", i18n_get("api_invalid"));
+            g_free(body);
+            break;
+        }
+
+        char *auth = g_strdup_printf("Bearer %s", api_key);
+        soup_message_headers_replace(soup_message_get_request_headers(msg), "Authorization", auth);
+        g_free(auth);
+        soup_message_headers_replace(soup_message_get_request_headers(msg), "Content-Type", "application/json");
+        GBytes *req_bytes = g_bytes_new(body, strlen(body));
+        soup_message_set_request_body_from_bytes(msg, "application/json", req_bytes);
+        g_bytes_unref(req_bytes);
+
+        GError *error = NULL;
+        GInputStream *stream = soup_session_send(soup, msg, NULL, &error);
+        if (error || !stream) {
+            append_message("assistant", error ? error->message : "Request failed");
+            if (error) g_error_free(error);
+            g_free(body);
+            g_object_unref(msg);
+            break;
+        }
+
+        guint status = soup_message_get_status(msg);
+        if (status < 200 || status >= 300) {
+            handle_http_error_stream(stream, status);
+            g_object_unref(stream);
+            g_free(body);
+            g_object_unref(msg);
+            break;
+        }
+
+        GString *content = g_string_new(NULL);
+        GPtrArray *tool_calls = g_ptr_array_new_with_free_func(tool_call_free);
+        GtkWidget *reply_view = stream_chat_response(stream, content, tool_calls);
+        g_object_unref(stream);
+
+        if (tool_calls->len == 0 || round == 4) {
+            if (content->len > 0 && current_session_id > 0 && current_db) {
+                int msg_id = db_insert_message(current_db, current_session_id, "assistant", content->str);
+                if (msg_id > 0 && reply_view) add_regenerate_button(reply_view, msg_id);
+            }
+            g_string_free(content, TRUE);
+            g_ptr_array_free(tool_calls, TRUE);
+            g_free(body);
+            g_object_unref(msg);
+            break;
+        }
+
+        JsonNode *assistant_msg = build_assistant_tool_message(content->str, tool_calls);
+        g_ptr_array_add(extra_messages, assistant_msg);
+
+        for (guint i = 0; i < tool_calls->len; i++) {
+            ToolCall *call = g_ptr_array_index(tool_calls, i);
+            char *result = NULL;
+            if (call->name && g_strcmp0(call->name, "search") == 0) {
+                char *query = extract_tool_query(call->arguments ? call->arguments->str : NULL);
+                result = deepseek_search_query(api_key, query);
+                g_free(query);
+            } else {
+                result = g_strdup("Unknown tool.");
+            }
+            JsonNode *tool_msg = build_tool_result_message(call->id, result);
+            g_ptr_array_add(extra_messages, tool_msg);
+            g_free(result);
+        }
+
+        g_string_free(content, TRUE);
+        g_ptr_array_free(tool_calls, TRUE);
+        g_free(body);
+        g_object_unref(msg);
+    }
+
+    g_ptr_array_free(extra_messages, TRUE);
+    g_object_unref(soup);
+}
+
+typedef struct {
+    GtkWidget *item;
+    int message_id;
+} RegenerateCtx;
+
+static gboolean regenerate_idle(gpointer data) {
+    RegenerateCtx *ctx = (RegenerateCtx *)data;
+    if (current_db && current_session_id > 0 && ctx->message_id > 0) {
+        db_delete_messages_from_id(current_db, current_session_id, ctx->message_id);
+    }
+
+    if (msg_box && ctx->item) {
+        GtkWidget *child = ctx->item;
+        while (child) {
+            GtkWidget *next = gtk_widget_get_next_sibling(child);
+            gtk_box_remove(GTK_BOX(msg_box), child);
+            child = next;
+        }
+    }
+    if (ctx->item) g_object_unref(ctx->item);
+    g_free(ctx);
+
+    char *api_key = read_api_key();
+    if (!api_key || !*api_key) {
+        append_message("assistant", i18n_get("api_empty"));
+        g_free(api_key);
+        return G_SOURCE_REMOVE;
+    }
+    char *sys_prompt = read_system_prompt();
+    generate_assistant_reply(api_key, sys_prompt, NULL, FALSE);
+    g_free(api_key);
+    g_free(sys_prompt);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_regenerate_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    GtkWidget *item = GTK_WIDGET(user_data);
+    if (!item) return;
+    int message_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "message-id"));
+    if (message_id <= 0) return;
+    RegenerateCtx *ctx = g_new0(RegenerateCtx, 1);
+    ctx->item = g_object_ref(item);
+    ctx->message_id = message_id;
+    g_idle_add(regenerate_idle, ctx);
+}
+
 static void on_send_clicked(GtkWidget *button, gpointer user_data) {
     (void)button;
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(user_data);
@@ -790,89 +967,7 @@ static void on_send_clicked(GtkWidget *button, gpointer user_data) {
     }
 
     char *sys_prompt = read_system_prompt();
-    SoupSession *soup = soup_session_new();
-    GPtrArray *extra_messages = g_ptr_array_new_with_free_func((GDestroyNotify)json_node_free);
-
-    for (int round = 0; round < 5; round++) {
-        gboolean include_title = (round == 0 && first_msg);
-        char *body = build_chat_request_body(sys_prompt, text, include_title, search_enabled, extra_messages);
-
-        SoupMessage *msg = soup_message_new("POST", "https://api.deepseek.com/chat/completions");
-        if (!msg) {
-            append_message("assistant", i18n_get("api_invalid"));
-            g_free(body);
-            break;
-        }
-
-        char *auth = g_strdup_printf("Bearer %s", api_key);
-        soup_message_headers_replace(soup_message_get_request_headers(msg), "Authorization", auth);
-        g_free(auth);
-        soup_message_headers_replace(soup_message_get_request_headers(msg), "Content-Type", "application/json");
-        GBytes *req_bytes = g_bytes_new(body, strlen(body));
-        soup_message_set_request_body_from_bytes(msg, "application/json", req_bytes);
-        g_bytes_unref(req_bytes);
-
-        GError *error = NULL;
-        GInputStream *stream = soup_session_send(soup, msg, NULL, &error);
-        if (error || !stream) {
-            append_message("assistant", error ? error->message : "Request failed");
-            if (error) g_error_free(error);
-            g_free(body);
-            g_object_unref(msg);
-            break;
-        }
-
-        guint status = soup_message_get_status(msg);
-        if (status < 200 || status >= 300) {
-            handle_http_error_stream(stream, status);
-            g_object_unref(stream);
-            g_free(body);
-            g_object_unref(msg);
-            break;
-        }
-
-        GString *content = g_string_new(NULL);
-        GPtrArray *tool_calls = g_ptr_array_new_with_free_func(tool_call_free);
-        stream_chat_response(stream, content, tool_calls);
-        g_object_unref(stream);
-
-        if (tool_calls->len == 0 || round == 4) {
-            if (content->len > 0 && current_session_id > 0 && current_db) {
-                db_insert_message(current_db, current_session_id, "assistant", content->str);
-            }
-            g_string_free(content, TRUE);
-            g_ptr_array_free(tool_calls, TRUE);
-            g_free(body);
-            g_object_unref(msg);
-            break;
-        }
-
-        JsonNode *assistant_msg = build_assistant_tool_message(content->str, tool_calls);
-        g_ptr_array_add(extra_messages, assistant_msg);
-
-        for (guint i = 0; i < tool_calls->len; i++) {
-            ToolCall *call = g_ptr_array_index(tool_calls, i);
-            char *result = NULL;
-            if (call->name && g_strcmp0(call->name, "search") == 0) {
-                char *query = extract_tool_query(call->arguments ? call->arguments->str : NULL);
-                result = deepseek_search_query(api_key, query);
-                g_free(query);
-            } else {
-                result = g_strdup("Unknown tool.");
-            }
-            JsonNode *tool_msg = build_tool_result_message(call->id, result);
-            g_ptr_array_add(extra_messages, tool_msg);
-            g_free(result);
-        }
-
-        g_string_free(content, TRUE);
-        g_ptr_array_free(tool_calls, TRUE);
-        g_free(body);
-        g_object_unref(msg);
-    }
-
-    g_ptr_array_free(extra_messages, TRUE);
-    g_object_unref(soup);
+    generate_assistant_reply(api_key, sys_prompt, text, first_msg);
     g_free(api_key);
     g_free(sys_prompt);
     g_free(text);
@@ -904,18 +999,18 @@ GtkWidget *chat_view_new(void) {
     g_signal_connect(vadj, "value-changed", G_CALLBACK(on_msg_adjustment_value_changed), NULL);
     g_signal_connect(vadj, "changed", G_CALLBACK(on_msg_adjustment_changed), NULL);
 
-    msg_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_top(msg_box, 12);
-    gtk_widget_set_margin_bottom(msg_box, 12);
-    gtk_widget_set_margin_start(msg_box, 12);
-    gtk_widget_set_margin_end(msg_box, 12);
+    msg_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(msg_box, 16);
+    gtk_widget_set_margin_bottom(msg_box, 16);
+    gtk_widget_set_margin_start(msg_box, 18);
+    gtk_widget_set_margin_end(msg_box, 18);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), msg_box);
 
     GtkWidget *input_area = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_margin_top(input_area, 10);
-    gtk_widget_set_margin_bottom(input_area, 10);
-    gtk_widget_set_margin_start(input_area, 16);
-    gtk_widget_set_margin_end(input_area, 16);
+    gtk_widget_set_margin_top(input_area, 8);
+    gtk_widget_set_margin_bottom(input_area, 14);
+    gtk_widget_set_margin_start(input_area, 18);
+    gtk_widget_set_margin_end(input_area, 18);
 
     GtkWidget *input_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_hexpand(input_card, TRUE);

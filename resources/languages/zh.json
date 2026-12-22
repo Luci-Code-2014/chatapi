@@ -17,6 +17,10 @@
     "theme_system": "跟随系统",
     "theme_light": "浅色",
     "theme_dark": "深色",
+    "liquid_glass": "液态玻璃 (beta)",
+    "liquid_glass_off": "关闭",
+    "liquid_glass_light": "轻",
+    "liquid_glass_high": "高",
     "general": "通用",
     "font": "字体",
     "font_button": "选择字体",
@@ -48,5 +52,7 @@
     "http_error_500": "服务器内部错误，请稍后重试。",
     "http_error_503": "服务器繁忙，请稍后重试。",
     "http_error_504": "网关超时，请稍后重试。",
-    "http_error_unknown": "请求失败。"
+    "http_error_unknown": "请求失败。",
+    "details": "详情",
+    "regenerate": "重新生成"
 }

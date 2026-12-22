@@ -131,27 +131,44 @@ void db_pin_session(sqlite3 *db, ChatSession *session, int pinned) {
 
 void db_get_messages(sqlite3 *db, int session_id, MessageCallback cb, gpointer user_data) {
     if (!db) return;
-    const char *sql = "SELECT role, content FROM messages WHERE session_id = ? ORDER BY id ASC";
+    const char *sql = "SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY id ASC";
     sqlite3_stmt *stmt;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int(stmt, 1, session_id);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
-            const char *role = (const char *)sqlite3_column_text(stmt, 0);
-            const char *content = (const char *)sqlite3_column_text(stmt, 1);
-            if (role && content) cb(role, content, user_data);
+            int id = sqlite3_column_int(stmt, 0);
+            const char *role = (const char *)sqlite3_column_text(stmt, 1);
+            const char *content = (const char *)sqlite3_column_text(stmt, 2);
+            if (role && content) cb(id, role, content, user_data);
         }
         sqlite3_finalize(stmt);
     }
 }
 
-void db_insert_message(sqlite3 *db, int session_id, const char *role, const char *content) {
-    if (!db) return;
+int db_insert_message(sqlite3 *db, int session_id, const char *role, const char *content) {
+    if (!db) return -1;
     const char *sql = "INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)";
     sqlite3_stmt *stmt;
+    int id = -1;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int(stmt, 1, session_id);
         sqlite3_bind_text(stmt, 2, role, -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 3, content, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            id = (int)sqlite3_last_insert_rowid(db);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return id;
+}
+
+void db_delete_messages_from_id(sqlite3 *db, int session_id, int message_id) {
+    if (!db) return;
+    const char *sql = "DELETE FROM messages WHERE session_id = ? AND id >= ?";
+    sqlite3_stmt *stmt;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, session_id);
+        sqlite3_bind_int(stmt, 2, message_id);
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }

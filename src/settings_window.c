@@ -42,6 +42,7 @@ static GtkWidget *create_sidebar_row(const char *title) {
 }
 
 static void rebuild_window_content(GtkWidget *window, int active_index) {
+    i18n_apply_glass_classes(window);
     GtkWidget *old_main = gtk_window_get_child(GTK_WINDOW(window));
     if (old_main) {
         gtk_window_set_child(GTK_WINDOW(window), NULL);
@@ -57,6 +58,7 @@ static void rebuild_window_content(GtkWidget *window, int active_index) {
 
     GtkWidget *stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
+    gtk_stack_set_transition_duration(GTK_STACK(stack), 220);
     gtk_widget_set_hexpand(stack, TRUE);
     gtk_widget_add_css_class(stack, "settings-content");
 
@@ -121,6 +123,7 @@ void settings_window_show(GtkWindow *parent) {
 
     g_signal_connect_object(i18n_get_manager(), "language-changed", G_CALLBACK(on_setting_changed), window, 0);
     g_signal_connect_object(i18n_get_manager(), "theme-changed", G_CALLBACK(on_setting_changed), window, 0);
+    g_signal_connect_object(i18n_get_manager(), "glass-changed", G_CALLBACK(on_setting_changed), window, 0);
 
     rebuild_window_content(window, 0);
 
