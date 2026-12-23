@@ -42,6 +42,7 @@
     "api_valid": "API Key 有效",
     "api_invalid": "验证失败",
     "system_prompt": "系统提示词",
+    "code_line_numbers": "代码块行",
     "http_error_400": "请求格式无效，请检查并手动调整这条消息后重试。",
     "http_error_401": "身份验证失败，请检查 API Key。",
     "http_error_402": "账户余额不足，请充值后重试。",

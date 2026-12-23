@@ -131,6 +131,11 @@ static void on_prompt_changed(GtkEditable *editable, gpointer user_data) {
     save_system_prompt(text);
 }
 
+static void on_code_line_numbers_toggled(GtkCheckButton *btn, gpointer user_data) {
+    (void)user_data;
+    i18n_set_code_line_numbers(gtk_check_button_get_active(btn));
+}
+
 GtkWidget *settings_page_general_new(void) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 20);
     gtk_widget_set_margin_top(box, 30);
@@ -166,6 +171,17 @@ GtkWidget *settings_page_general_new(void) {
     gtk_box_append(GTK_BOX(font_row), font_label);
     gtk_box_append(GTK_BOX(font_row), font_btn);
     gtk_box_append(GTK_BOX(box), font_row);
+
+    GtkWidget *line_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *line_label = gtk_label_new(i18n_get("code_line_numbers"));
+    gtk_widget_set_hexpand(line_label, TRUE);
+    gtk_widget_set_halign(line_label, GTK_ALIGN_START);
+    GtkWidget *line_check = gtk_check_button_new();
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(line_check), i18n_get_code_line_numbers());
+    g_signal_connect(line_check, "toggled", G_CALLBACK(on_code_line_numbers_toggled), NULL);
+    gtk_box_append(GTK_BOX(line_row), line_label);
+    gtk_box_append(GTK_BOX(line_row), line_check);
+    gtk_box_append(GTK_BOX(box), line_row);
 
     GtkWidget *prompt_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     GtkWidget *prompt_label = gtk_label_new(i18n_get("system_prompt"));

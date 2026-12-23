@@ -66,6 +66,26 @@ static void on_msg_adjustment_value_changed(GtkAdjustment *adj, gpointer user_da
     auto_scroll = (value >= max_value - 4.0);
 }
 
+static gboolean on_scroll_tick(GtkWidget *widget, GdkFrameClock *frame_clock, gpointer user_data) {
+    (void)frame_clock;
+    (void)user_data;
+    if (!auto_scroll || !loading_session) return G_SOURCE_CONTINUE;
+    if (!GTK_IS_SCROLLED_WINDOW(widget)) return G_SOURCE_CONTINUE;
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(widget));
+    if (!adj) return G_SOURCE_CONTINUE;
+    double max_value = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
+    if (max_value < 0) max_value = 0;
+    if (max_value <= 0) return G_SOURCE_CONTINUE;
+    last_scroll_max = max_value;
+    double value = gtk_adjustment_get_value(adj);
+    if (value < max_value - 0.5) {
+        scrolling_to_bottom = TRUE;
+        gtk_adjustment_set_value(adj, max_value);
+        scrolling_to_bottom = FALSE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static void on_msg_adjustment_changed(GtkAdjustment *adj, gpointer user_data) {
     (void)user_data;
     if (loading_session) auto_scroll = TRUE;
@@ -235,9 +255,19 @@ static void append_http_error_message(const char *message, guint status) {
     scroll_to_bottom();
 }
 
+static void on_code_lines_changed(GObject *manager, gpointer user_data) {
+    (void)manager;
+    (void)user_data;
+    if (current_session_id > 0) {
+        chat_view_load_session(current_session_id);
+    }
+}
+
 void chat_view_set_context(sqlite3 *db, GListStore *session_store) {
     current_db = db;
     current_store = session_store;
+    g_signal_connect(i18n_get_manager(), "code-lines-changed",
+                     G_CALLBACK(on_code_lines_changed), NULL);
 }
 
 void chat_view_set_sidebar(GtkWidget *sidebar) {
@@ -274,6 +304,14 @@ static gboolean finish_scroll_after_load(gpointer user_data) {
     return G_SOURCE_REMOVE;
 }
 
+gboolean chat_view_is_new_session(void) {
+    return current_session_id <= 0;
+}
+
+gboolean chat_view_is_current_session(int session_id) {
+    return session_id > 0 && current_session_id == session_id;
+}
+
 void chat_view_load_session(int session_id) {
     current_session_id = session_id;
     loading_session = TRUE;
@@ -284,6 +322,7 @@ void chat_view_load_session(int session_id) {
     if (current_db && session_id > 0) {
         db_get_messages(current_db, session_id, on_db_message, NULL);
     }
+    gtk_widget_queue_resize(msg_box);
     scroll_to_bottom();
     guint generation = load_scroll_generation;
     g_timeout_add(0, scroll_to_bottom_after_load, GUINT_TO_POINTER(generation));
@@ -998,6 +1037,7 @@ GtkWidget *chat_view_new(void) {
     GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrolled));
     g_signal_connect(vadj, "value-changed", G_CALLBACK(on_msg_adjustment_value_changed), NULL);
     g_signal_connect(vadj, "changed", G_CALLBACK(on_msg_adjustment_changed), NULL);
+    gtk_widget_add_tick_callback(scrolled, on_scroll_tick, NULL, NULL);
 
     msg_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_top(msg_box, 16);

@@ -11,6 +11,7 @@ static void close_app_db(gpointer data) {
 
 static void on_app_theme_changed(GObject *manager, gpointer user_data) {
     (void)manager;
+    i18n_apply_theme_classes(GTK_WIDGET(user_data));
     i18n_apply_glass_classes(GTK_WIDGET(user_data));
 }
 
@@ -77,6 +78,7 @@ void app_activate(GtkApplication *app, gpointer user_data) {
 
     g_signal_connect(paned, "notify::position", G_CALLBACK(on_paned_position_changed), NULL);
 
+    i18n_apply_theme_classes(window);
     i18n_apply_glass_classes(window);
     g_signal_connect_object(i18n_get_manager(), "glass-changed",
                             G_CALLBACK(on_app_theme_changed), window, 0);

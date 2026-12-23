@@ -17,6 +17,7 @@ enum {
     SIGNAL_LANGUAGE_CHANGED,
     SIGNAL_THEME_CHANGED,
     SIGNAL_GLASS_CHANGED,
+    SIGNAL_CODE_LINES_CHANGED,
     N_SIGNALS
 };
 
@@ -48,6 +49,13 @@ static void i18n_manager_class_init(I18nManagerClass *klass) {
         0, NULL, NULL, NULL,
         G_TYPE_NONE, 0
     );
+    signals[SIGNAL_CODE_LINES_CHANGED] = g_signal_new(
+        "code-lines-changed",
+        G_TYPE_FROM_CLASS(klass),
+        G_SIGNAL_RUN_LAST,
+        0, NULL, NULL, NULL,
+        G_TYPE_NONE, 0
+    );
 }
 
 static void i18n_manager_init(I18nManager *self) {
@@ -59,6 +67,7 @@ static JsonObject *translations = NULL;
 static char *current_lang = NULL;
 static char *current_theme = NULL;
 static char *current_glass = NULL;
+static gboolean current_code_line_numbers = FALSE;
 
 static void load_translations(const char *lang_code) {
     if (translations) {
@@ -110,6 +119,9 @@ static void load_glass_setting(void) {
                         current_glass = g_strdup(mode);
                     }
                 }
+                if (json_object_has_member(obj, "code_block_lines")) {
+                    current_code_line_numbers = json_object_get_boolean_member(obj, "code_block_lines");
+                }
             }
         }
         g_object_unref(parser);
@@ -140,6 +152,7 @@ static void save_glass_setting(const char *mode) {
     }
     JsonObject *obj = json_node_get_object(root);
     json_object_set_string_member(obj, "liquid_glass", mode);
+    json_object_set_boolean_member(obj, "code_block_lines", current_code_line_numbers);
 
     JsonGenerator *gen = json_generator_new();
     json_generator_set_root(gen, root);
@@ -154,13 +167,80 @@ static void save_glass_setting(const char *mode) {
     g_free(app_dir);
 }
 
+static void load_theme_setting(void) {
+    g_free(current_theme);
+    current_theme = g_strdup("dark");
+    char *path = g_build_filename(g_get_user_config_dir(), "chatapi", "config.json", NULL);
+    if (g_file_test(path, G_FILE_TEST_EXISTS)) {
+        JsonParser *parser = json_parser_new();
+        if (json_parser_load_from_file(parser, path, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            if (root && JSON_NODE_HOLDS_OBJECT(root)) {
+                JsonObject *obj = json_node_get_object(root);
+                if (json_object_has_member(obj, "theme")) {
+                    const char *mode = json_object_get_string_member(obj, "theme");
+                    if (g_strcmp0(mode, "light") == 0 || g_strcmp0(mode, "dark") == 0) {
+                        g_free(current_theme);
+                        current_theme = g_strdup(mode);
+                    }
+                }
+            }
+        }
+        g_object_unref(parser);
+    }
+    g_free(path);
+}
+
+static void save_theme_setting(const char *mode) {
+    const char *config_dir = g_get_user_config_dir();
+    char *app_dir = g_build_filename(config_dir, "chatapi", NULL);
+    g_mkdir_with_parents(app_dir, 0755);
+    char *path = g_build_filename(app_dir, "config.json", NULL);
+
+    JsonParser *parser = NULL;
+    JsonNode *root = NULL;
+    if (g_file_test(path, G_FILE_TEST_EXISTS)) {
+        parser = json_parser_new();
+        if (json_parser_load_from_file(parser, path, NULL)) {
+            JsonNode *existing = json_parser_get_root(parser);
+            if (existing && JSON_NODE_HOLDS_OBJECT(existing)) {
+                root = json_node_copy(existing);
+            }
+        }
+    }
+    if (!root) {
+        root = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(root, json_object_new());
+    }
+    JsonObject *obj = json_node_get_object(root);
+    json_object_set_string_member(obj, "theme", mode);
+
+    JsonGenerator *gen = json_generator_new();
+    json_generator_set_root(gen, root);
+    json_generator_set_pretty(gen, TRUE);
+    json_generator_set_indent(gen, 4);
+    json_generator_to_file(gen, path, NULL);
+
+    g_object_unref(gen);
+    json_node_free(root);
+    if (parser) g_object_unref(parser);
+    g_free(path);
+    g_free(app_dir);
+}
+
+static void apply_gtk_theme_preference(void) {
+    GtkSettings *settings = gtk_settings_get_default();
+    if (!settings) return;
+    gboolean prefer_dark = g_strcmp0(i18n_get_current_theme(), "light") != 0;
+    g_object_set(settings, "gtk-application-prefer-dark-theme", prefer_dark, NULL);
+}
+
 void i18n_init(void) {
     if (!manager) {
         manager = g_object_new(i18n_manager_get_type(), NULL);
     }
-    if (!current_theme) {
-        current_theme = g_strdup("dark");
-    }
+    load_theme_setting();
+    apply_gtk_theme_preference();
     if (!current_lang) {
         const char *env = g_getenv("LANG");
         current_lang = g_strdup((env && strncmp(env, "zh", 2) == 0) ? "zh" : "zh");
@@ -205,11 +285,26 @@ const char *i18n_get_current_theme(void) {
 
 void i18n_set_theme(const char *theme_code) {
     if (!theme_code) return;
-    if (g_strcmp0(current_theme, theme_code) == 0) return;
+    const char *normalized = "dark";
+    if (g_strcmp0(theme_code, "light") == 0) normalized = "light";
+    if (g_strcmp0(current_theme, normalized) == 0) return;
     g_free(current_theme);
-    current_theme = g_strdup(theme_code);
+    current_theme = g_strdup(normalized);
+    apply_gtk_theme_preference();
+    save_theme_setting(normalized);
     if (manager) {
         g_signal_emit(manager, signals[SIGNAL_THEME_CHANGED], 0);
+    }
+}
+
+void i18n_apply_theme_classes(GtkWidget *window) {
+    if (!window) return;
+    gtk_widget_remove_css_class(window, "theme-light");
+    gtk_widget_remove_css_class(window, "theme-dark");
+    if (g_strcmp0(i18n_get_current_theme(), "light") == 0) {
+        gtk_widget_add_css_class(window, "theme-light");
+    } else {
+        gtk_widget_add_css_class(window, "theme-dark");
     }
 }
 
@@ -240,6 +335,57 @@ void i18n_apply_glass_classes(GtkWidget *window) {
         gtk_widget_add_css_class(window, "glass-light");
     } else if (g_strcmp0(mode, "high") == 0) {
         gtk_widget_add_css_class(window, "glass-high");
+    }
+}
+
+gboolean i18n_get_code_line_numbers(void) {
+    return current_code_line_numbers;
+}
+
+static void save_code_line_setting(gboolean enabled) {
+    const char *config_dir = g_get_user_config_dir();
+    char *app_dir = g_build_filename(config_dir, "chatapi", NULL);
+    g_mkdir_with_parents(app_dir, 0755);
+    char *path = g_build_filename(app_dir, "config.json", NULL);
+
+    JsonParser *parser = NULL;
+    JsonNode *root = NULL;
+    if (g_file_test(path, G_FILE_TEST_EXISTS)) {
+        parser = json_parser_new();
+        if (json_parser_load_from_file(parser, path, NULL)) {
+            JsonNode *existing = json_parser_get_root(parser);
+            if (existing && JSON_NODE_HOLDS_OBJECT(existing)) {
+                root = json_node_copy(existing);
+            }
+        }
+    }
+    if (!root) {
+        root = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(root, json_object_new());
+    }
+    JsonObject *obj = json_node_get_object(root);
+    json_object_set_boolean_member(obj, "code_block_lines", enabled);
+    if (current_glass) json_object_set_string_member(obj, "liquid_glass", current_glass);
+
+    JsonGenerator *gen = json_generator_new();
+    json_generator_set_root(gen, root);
+    json_generator_set_pretty(gen, TRUE);
+    json_generator_set_indent(gen, 4);
+    json_generator_to_file(gen, path, NULL);
+
+    g_object_unref(gen);
+    json_node_free(root);
+    if (parser) g_object_unref(parser);
+    g_free(path);
+    g_free(app_dir);
+}
+
+void i18n_set_code_line_numbers(gboolean enabled) {
+    if (current_code_line_numbers == enabled) return;
+    current_code_line_numbers = enabled;
+    save_code_line_setting(enabled);
+    if (manager) {
+        g_signal_emit(manager, signals[SIGNAL_CODE_LINES_CHANGED], 0);
     }
 }
 

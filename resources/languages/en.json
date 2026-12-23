@@ -42,6 +42,7 @@
     "api_valid": "API Key is valid",
     "api_invalid": "Verification failed",
     "system_prompt": "System Prompt",
+    "code_line_numbers": "Code line numbers",
     "http_error_400": "Invalid request format. Please review and adjust this message before retrying.",
     "http_error_401": "Authentication failed. Please check your API key.",
     "http_error_402": "Insufficient balance. Please top up and try again.",

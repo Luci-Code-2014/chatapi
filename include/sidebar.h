@@ -7,5 +7,6 @@
 
 GtkWidget *sidebar_new(GListStore *session_store, sqlite3 *db);
 ChatSession *sidebar_create_new_session(GtkWidget *sidebar);
+void sidebar_clear_selection(GtkWidget *sidebar);
 
 #endif

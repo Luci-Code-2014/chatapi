@@ -15,6 +15,8 @@ typedef enum {
     LANG_JSON,
     LANG_YAML,
     LANG_MARKDOWN,
+    LANG_DIFF,
+    LANG_MERMAID,
     LANG_COUNT
 } LangKind;
 
@@ -44,6 +46,8 @@ static const char *keyword_list_for(LangKind kind) {
         case LANG_JSON:
         case LANG_YAML:
             return "true false null yes no on off";
+        case LANG_MERMAID:
+            return "graph flowchart sequenceDiagram classDiagram stateDiagram erDiagram gantt pie journey mindmap subgraph end participant actor Note loop alt else opt par and classDef style click linkSection direction TB TD BT RL LR";
         default:
             return "if else for while do switch case break continue return class struct enum interface public private protected static const let var function def import from export new delete try catch finally throw true false null nullptr void int float double char bool string";
     }
@@ -110,6 +114,10 @@ static LangKind detect_language(const char *lang) {
         kind = LANG_YAML;
     } else if (!strcmp(l, "md") || !strcmp(l, "markdown")) {
         kind = LANG_MARKDOWN;
+    } else if (!strcmp(l, "diff") || !strcmp(l, "patch")) {
+        kind = LANG_DIFF;
+    } else if (!strcmp(l, "mermaid")) {
+        kind = LANG_MERMAID;
     }
     g_free(l);
     return kind;
@@ -237,12 +245,43 @@ static gint next_nonspace_index(const char *code, gint from, gint len) {
     return -1;
 }
 
+static PangoAttrList *diff_highlight_attributes(const char *code) {
+    PangoAttrList *attrs = pango_attr_list_new();
+    const char *p = code;
+    while (*p) {
+        const char *line_start = p;
+        const char *nl = strchr(p, '\n');
+        gint end = nl ? (gint)(nl - code) : (gint)strlen(code);
+        gint start = (gint)(line_start - code);
+        guint32 color = 0;
+        if (strncmp(p, "+++", 3) == 0 || strncmp(p, "---", 3) == 0) {
+            color = 0x79c0ff;
+        } else if (strncmp(p, "@@", 2) == 0) {
+            color = 0x79c0ff;
+        } else if (p[0] == '+') {
+            color = 0x3fb950;
+        } else if (p[0] == '-') {
+            color = 0xff7b72;
+        } else if (strncmp(p, "diff ", 5) == 0 || strncmp(p, "index ", 6) == 0) {
+            color = 0x8b949e;
+        }
+        if (color) add_color(attrs, start, end, color);
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return attrs;
+}
+
 PangoAttrList *syntax_highlight_attributes(const char *code, const char *lang) {
     PangoAttrList *attrs = pango_attr_list_new();
     if (!code || !*code) return attrs;
 
     LangKind kind = detect_language(lang);
     if (kind == LANG_MARKDOWN) return attrs;
+    if (kind == LANG_DIFF) {
+        pango_attr_list_unref(attrs);
+        return diff_highlight_attributes(code);
+    }
 
     GRegex *re = regex_for(kind);
     if (!re) return attrs;

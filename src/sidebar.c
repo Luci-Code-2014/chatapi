@@ -44,14 +44,31 @@ ChatSession *sidebar_create_new_session(GtkWidget *sidebar) {
     return session;
 }
 
+void sidebar_clear_selection(GtkWidget *sidebar) {
+    if (!sidebar) return;
+    GtkSingleSelection *sel_main = g_object_get_data(G_OBJECT(sidebar), "sel_main");
+    GtkSingleSelection *sel_pinned = g_object_get_data(G_OBJECT(sidebar), "sel_pinned");
+    if (sel_pinned) gtk_single_selection_set_selected(sel_pinned, GTK_INVALID_LIST_POSITION);
+    if (sel_main) gtk_single_selection_set_selected(sel_main, GTK_INVALID_LIST_POSITION);
+}
+
 static void on_new_session_clicked(GtkWidget *button, gpointer user_data) {
     (void)button;
     GtkWidget *sidebar = GTK_WIDGET(user_data);
-    ChatSession *session = sidebar_create_new_session(sidebar);
-    if (session) {
-        chat_view_load_session(chat_session_get_id(session));
-        g_object_unref(session);
+    if (chat_view_is_new_session()) {
+        sidebar_clear_selection(sidebar);
+        return;
     }
+    sidebar_clear_selection(sidebar);
+    chat_view_load_session(-1);
+}
+
+static gboolean reload_session_after_50ms(gpointer user_data) {
+    int session_id = GPOINTER_TO_INT(user_data);
+    if (session_id > 0 && chat_view_is_current_session(session_id)) {
+        chat_view_load_session(session_id);
+    }
+    return G_SOURCE_REMOVE;
 }
 
 static void on_list_item_activated(GtkListView *list_view, guint position, gpointer user_data) {
@@ -62,7 +79,11 @@ static void on_list_item_activated(GtkListView *list_view, guint position, gpoin
     }
     ChatSession *session = g_list_model_get_item(G_LIST_MODEL(model), position);
     if (session) {
-        chat_view_load_session(chat_session_get_id(session));
+        int session_id = chat_session_get_id(session);
+        chat_view_load_session(session_id);
+        if (session_id > 0) {
+            g_timeout_add(50, reload_session_after_50ms, GINT_TO_POINTER(session_id));
+        }
         g_object_unref(session);
     }
 }
@@ -114,6 +135,8 @@ static void menu_context_free(gpointer data, GClosure *closure) {
 static void on_menu_delete_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
     MenuContext *ctx = (MenuContext *)user_data;
+    int deleted_id = chat_session_get_id(ctx->session);
+    gboolean was_current = chat_view_is_current_session(deleted_id);
     guint n_items = g_list_model_get_n_items(G_LIST_MODEL(ctx->store));
     for (guint i = 0; i < n_items; i++) {
         ChatSession *item = g_list_model_get_item(G_LIST_MODEL(ctx->store), i);
@@ -124,6 +147,10 @@ static void on_menu_delete_clicked(GtkButton *btn, gpointer user_data) {
             break;
         }
         g_object_unref(item);
+    }
+    if (was_current) {
+        chat_view_load_session(-1);
+        sidebar_clear_selection(ctx->sidebar);
     }
 }
 
@@ -499,14 +526,22 @@ static void on_batch_delete(GtkButton *btn, gpointer user_data) {
     GtkWidget *sidebar = GTK_WIDGET(user_data);
     GListStore *store = g_object_get_data(G_OBJECT(sidebar), "store");
     sqlite3 *db = g_object_get_data(G_OBJECT(sidebar), "db");
-    
+    gboolean deleted_current = FALSE;
+
     for (gint i = (gint)g_list_model_get_n_items(G_LIST_MODEL(store)) - 1; i >= 0; i--) {
         ChatSession *s = g_list_model_get_item(G_LIST_MODEL(store), i);
         if (chat_session_get_selected(s)) {
+            if (chat_view_is_current_session(chat_session_get_id(s))) {
+                deleted_current = TRUE;
+            }
             db_delete_session(db, s);
             g_list_store_remove(store, i);
         }
         g_object_unref(s);
+    }
+    if (deleted_current) {
+        chat_view_load_session(-1);
+        sidebar_clear_selection(sidebar);
     }
     on_multiselect_clicked(NULL, sidebar);
 }

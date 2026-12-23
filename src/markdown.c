@@ -1,5 +1,7 @@
 #include "markdown.h"
 #include "syntax_highlight.h"
+#include "latex.h"
+#include "emoji.h"
 #include "i18n.h"
 #include <md4c.h>
 #include <string.h>
@@ -11,6 +13,12 @@ typedef struct {
 
 #define KBD_MARK_OPEN '\x01'
 #define KBD_MARK_CLOSE '\x02'
+#define U_MARK_OPEN '\x03'
+#define U_MARK_CLOSE '\x04'
+#define SUB_MARK_OPEN '\x05'
+#define SUB_MARK_CLOSE '\x06'
+#define SUP_MARK_OPEN '\x07'
+#define SUP_MARK_CLOSE '\x08'
 #define KBD_OPEN_MARKUP "<span background=\"#4b5563\" foreground=\"#ffffff\" font_weight=\"bold\">"
 #define KBD_CLOSE_MARKUP "</span>"
 
@@ -21,6 +29,9 @@ typedef struct {
     GString *code_buf;
     gboolean in_code_block;
     char *code_lang;
+    GString *math_buf;
+    gboolean in_math;
+    gboolean math_display;
     int heading_level;
     GArray *list_stack;
     gboolean in_table_cell;
@@ -62,13 +73,53 @@ static void append_escaped(GString *out, const char *text, gsize len) {
 static void append_escaped_with_kbd(GString *out, const char *text, gsize len) {
     gsize start = 0;
     for (gsize i = 0; i < len; i++) {
-        if (text[i] == KBD_MARK_OPEN || text[i] == KBD_MARK_CLOSE) {
-            if (i > start) append_escaped(out, text + start, i - start);
-            g_string_append(out, text[i] == KBD_MARK_OPEN ? KBD_OPEN_MARKUP : KBD_CLOSE_MARKUP);
-            start = i + 1;
+        char c = text[i];
+        if (c < 1 || c > 8) continue;
+        if (i > start) append_escaped(out, text + start, i - start);
+        switch (c) {
+            case KBD_MARK_OPEN: g_string_append(out, KBD_OPEN_MARKUP); break;
+            case KBD_MARK_CLOSE: g_string_append(out, KBD_CLOSE_MARKUP); break;
+            case U_MARK_OPEN: g_string_append(out, "<u>"); break;
+            case U_MARK_CLOSE: g_string_append(out, "</u>"); break;
+            case SUB_MARK_OPEN: g_string_append(out, "<sub>"); break;
+            case SUB_MARK_CLOSE: g_string_append(out, "</sub>"); break;
+            case SUP_MARK_OPEN: g_string_append(out, "<sup>"); break;
+            case SUP_MARK_CLOSE: g_string_append(out, "</sup>"); break;
+            default: break;
         }
+        start = i + 1;
     }
     if (start < len) append_escaped(out, text + start, len - start);
+}
+
+static gboolean match_html_tag(const char *line, gsize len, gsize i,
+                               const char *name, gboolean closing, gsize *out_end) {
+    if (i >= len || line[i] != '<') return FALSE;
+    gsize p = i + 1;
+    if (closing) {
+        if (p >= len || line[p] != '/') return FALSE;
+        p++;
+    }
+    gsize name_len = strlen(name);
+    if (p + name_len > len) return FALSE;
+    if (g_ascii_strncasecmp(line + p, name, name_len) != 0) return FALSE;
+    p += name_len;
+    if (p < len && g_ascii_isalnum(line[p])) return FALSE;
+    if (closing) {
+        while (p < len && (line[p] == ' ' || line[p] == '\t')) p++;
+        if (p >= len || line[p] != '>') return FALSE;
+        *out_end = p + 1;
+        return TRUE;
+    }
+    if (p < len && line[p] == '>') {
+        *out_end = p + 1;
+        return TRUE;
+    }
+    if (p >= len || (line[p] != ' ' && line[p] != '\t')) return FALSE;
+    while (p < len && line[p] != '>') p++;
+    if (p >= len) return FALSE;
+    *out_end = p + 1;
+    return TRUE;
 }
 
 static void append_kbd_line(GString *out, const char *line, gsize len) {
@@ -84,26 +135,40 @@ static void append_kbd_line(GString *out, const char *line, gsize len) {
             i += run;
             continue;
         }
+        if (inline_ticks == 0 && line[i] == ':') {
+            gsize j = i + 1;
+            while (j < len && (j - i) <= 32 &&
+                   (g_ascii_isalnum(line[j]) || line[j] == '_' || line[j] == '+' || line[j] == '-')) {
+                j++;
+            }
+            if (j > i + 1 && j < len && line[j] == ':') {
+                const char *emoji = emoji_from_shortcode(line + i + 1, j - i - 1);
+                if (emoji) {
+                    g_string_append(out, emoji);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
         if (inline_ticks == 0 && line[i] == '<') {
-            if (i + 4 <= len && g_ascii_strncasecmp(line + i, "<kbd", 4) == 0 &&
-                (i + 4 == len || line[i + 4] == '>' || line[i + 4] == ' ' || line[i + 4] == '\t' || line[i + 4] == '/')) {
-                gsize j = i + 4;
-                while (j < len && line[j] != '>') j++;
-                if (j < len) {
-                    g_string_append_c(out, KBD_MARK_OPEN);
-                    i = j + 1;
-                    continue;
+            struct { const char *name; gboolean closing; char mark; } specs[] = {
+                {"kbd", FALSE, KBD_MARK_OPEN}, {"kbd", TRUE, KBD_MARK_CLOSE},
+                {"u", FALSE, U_MARK_OPEN}, {"u", TRUE, U_MARK_CLOSE},
+                {"ins", FALSE, U_MARK_OPEN}, {"ins", TRUE, U_MARK_CLOSE},
+                {"sub", FALSE, SUB_MARK_OPEN}, {"sub", TRUE, SUB_MARK_CLOSE},
+                {"sup", FALSE, SUP_MARK_OPEN}, {"sup", TRUE, SUP_MARK_CLOSE},
+            };
+            gboolean matched = FALSE;
+            for (guint s = 0; s < G_N_ELEMENTS(specs); s++) {
+                gsize end = 0;
+                if (match_html_tag(line, len, i, specs[s].name, specs[s].closing, &end)) {
+                    g_string_append_c(out, specs[s].mark);
+                    i = end;
+                    matched = TRUE;
+                    break;
                 }
             }
-            if (i + 5 <= len && g_ascii_strncasecmp(line + i, "</kbd", 5) == 0) {
-                gsize j = i + 5;
-                while (j < len && (line[j] == ' ' || line[j] == '\t')) j++;
-                if (j < len && line[j] == '>') {
-                    g_string_append_c(out, KBD_MARK_CLOSE);
-                    i = j + 1;
-                    continue;
-                }
-            }
+            if (matched) continue;
         }
         g_string_append_c(out, line[i]);
         i++;
@@ -253,7 +318,76 @@ static void flush_table_cell(MdCtx *ctx) {
     g_free(text);
 }
 
+static GtkWidget *create_mermaid_block(const char *code) {
+    static GRegex *edge_re = NULL;
+    if (!edge_re) {
+        edge_re = g_regex_new(
+            "^\\s*([A-Za-z0-9_]+)(?:\\[([^\\]]*)\\]|\\(([^)]*)\\))?\\s*(?:-->|---|==>|-\\.->|\\.\\.->)\\s*([A-Za-z0-9_]+)(?:\\[([^\\]]*)\\]|\\(([^)]*)\\))?",
+            G_REGEX_OPTIMIZE, 0, NULL);
+    }
+    if (!code || !*code || !edge_re) return NULL;
+
+    char **lines = g_strsplit(code, "\n", -1);
+    GArray *rows = g_array_new(FALSE, FALSE, sizeof(char *));
+    for (int i = 0; lines[i]; i++) {
+        GMatchInfo *m = NULL;
+        g_regex_match(edge_re, lines[i], 0, &m);
+        if (m && g_match_info_matches(m)) {
+            char *id_a = g_match_info_fetch(m, 1);
+            char *label_a = g_match_info_fetch(m, 2);
+            if (!label_a || !*label_a) { g_free(label_a); label_a = g_match_info_fetch(m, 3); }
+            char *id_b = g_match_info_fetch(m, 4);
+            char *label_b = g_match_info_fetch(m, 5);
+            if (!label_b || !*label_b) { g_free(label_b); label_b = g_match_info_fetch(m, 6); }
+            const char *disp_a = (label_a && *label_a) ? label_a : id_a;
+            const char *disp_b = (label_b && *label_b) ? label_b : id_b;
+            char *row_text = g_strdup_printf("%s  →  %s", disp_a, disp_b);
+            g_array_append_val(rows, row_text);
+            g_free(id_a); g_free(label_a); g_free(id_b); g_free(label_b);
+        }
+        if (m) g_match_info_free(m);
+    }
+    g_strfreev(lines);
+    if (rows->len == 0) {
+        g_array_free(rows, TRUE);
+        return NULL;
+    }
+
+    GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(frame, "md-code-block");
+    gtk_widget_add_css_class(frame, "md-mermaid");
+    GtkWidget *title = gtk_label_new("mermaid");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "md-code-lang");
+    gtk_box_append(GTK_BOX(frame), title);
+
+    GtkWidget *diagram = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_add_css_class(diagram, "md-mermaid-diagram");
+    for (guint i = 0; i < rows->len; i++) {
+        char **row_text = &g_array_index(rows, char *, i);
+        GtkWidget *label = gtk_label_new(*row_text);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+        gtk_widget_add_css_class(label, "md-mermaid-row");
+        gtk_box_append(GTK_BOX(diagram), label);
+    }
+    gtk_box_append(GTK_BOX(frame), diagram);
+    for (guint i = 0; i < rows->len; i++) g_free(g_array_index(rows, char *, i));
+    g_array_free(rows, TRUE);
+    return frame;
+}
+
 static GtkWidget *create_code_block(const char *code, const char *lang) {
+    char *lang_lower = g_ascii_strdown(lang ? lang : "", -1);
+    if (g_strcmp0(lang_lower, "mermaid") == 0) {
+        GtkWidget *mermaid = create_mermaid_block(code);
+        if (mermaid) {
+            g_free(lang_lower);
+            return mermaid;
+        }
+    }
+    g_free(lang_lower);
+
     GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_add_css_class(frame, "md-code-block");
 
@@ -279,7 +413,36 @@ static GtkWidget *create_code_block(const char *code, const char *lang) {
         pango_attr_list_unref(attrs);
     }
 
-    gtk_box_append(GTK_BOX(frame), label);
+    if (i18n_get_code_line_numbers()) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(row, "md-code-row");
+        GString *nums = g_string_new(NULL);
+        int line_count = 1;
+        for (const char *p = code ? code : ""; *p; p++) {
+            if (*p == '\n') line_count++;
+        }
+        for (int i = 1; i <= line_count; i++) {
+            g_string_append_printf(nums, "%d%s", i, i < line_count ? "\n" : "");
+        }
+        char *escaped = g_markup_escape_text(nums->str, -1);
+        char *num_markup = g_strdup_printf("<span foreground=\"#7d8590\">%s</span>", escaped);
+        g_free(escaped);
+        g_string_free(nums, TRUE);
+
+        GtkWidget *num_label = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(num_label), num_markup);
+        g_free(num_markup);
+        gtk_label_set_xalign(GTK_LABEL(num_label), 1.0f);
+        gtk_label_set_justify(GTK_LABEL(num_label), GTK_JUSTIFY_RIGHT);
+        gtk_label_set_width_chars(GTK_LABEL(num_label), 3);
+        gtk_widget_set_valign(num_label, GTK_ALIGN_START);
+        gtk_widget_add_css_class(num_label, "md-code-lines");
+        gtk_box_append(GTK_BOX(row), num_label);
+        gtk_box_append(GTK_BOX(row), label);
+        gtk_box_append(GTK_BOX(frame), row);
+    } else {
+        gtk_box_append(GTK_BOX(frame), label);
+    }
     return frame;
 }
 
@@ -384,8 +547,8 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_TABLE: {
             flush_inline(ctx);
             GtkWidget *grid = gtk_grid_new();
-            gtk_grid_set_column_spacing(GTK_GRID(grid), 1);
-            gtk_grid_set_row_spacing(GTK_GRID(grid), 1);
+            gtk_grid_set_column_spacing(GTK_GRID(grid), 0);
+            gtk_grid_set_row_spacing(GTK_GRID(grid), 0);
             gtk_widget_add_css_class(grid, "md-table");
             gtk_box_append(GTK_BOX(current_parent(ctx)), grid);
             ctx->table_grid = grid;
@@ -411,6 +574,43 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             gtk_widget_add_css_class(footnotes, "md-footnotes");
             gtk_box_append(GTK_BOX(current_parent(ctx)), footnotes);
             push_parent(ctx, footnotes);
+            break;
+        }
+        case MD_BLOCK_ADMONITION: {
+            flush_inline(ctx);
+            const MD_BLOCK_ADMONITION_DETAIL *ad = (const MD_BLOCK_ADMONITION_DETAIL *)detail;
+            char *type_raw = ad ? attribute_to_string(&ad->type) : g_strdup("note");
+            g_strstrip(type_raw);
+            char *type = g_ascii_strdown(type_raw, -1);
+            const char *icon = "ℹ";
+            const char *color = "#64d2ff";
+            if (g_strcmp0(type, "tip") == 0) { icon = "💡"; color = "#30d158"; }
+            else if (g_strcmp0(type, "important") == 0) { icon = "❗"; color = "#bf5af2"; }
+            else if (g_strcmp0(type, "warning") == 0) { icon = "⚠"; color = "#ff9f0a"; }
+            else if (g_strcmp0(type, "caution") == 0) { icon = "⛔"; color = "#ff453a"; }
+            char *upper = g_ascii_strup(type, -1);
+            char *escaped_type = g_markup_escape_text(upper, -1);
+            char *title_markup = g_strdup_printf(
+                "<span foreground=\"%s\" font_weight=\"bold\">%s %s</span>",
+                color, icon, escaped_type);
+            g_free(upper);
+            g_free(escaped_type);
+
+            GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            gtk_widget_add_css_class(box, "md-admonition");
+            char *type_class = g_strdup_printf("md-admonition-%s", type);
+            gtk_widget_add_css_class(box, type_class);
+            g_free(type_class);
+            GtkWidget *title = gtk_label_new(NULL);
+            gtk_label_set_markup(GTK_LABEL(title), title_markup);
+            g_free(title_markup);
+            gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+            gtk_widget_add_css_class(title, "md-admonition-title");
+            gtk_box_append(GTK_BOX(box), title);
+            gtk_box_append(GTK_BOX(current_parent(ctx)), box);
+            push_parent(ctx, box);
+            g_free(type_raw);
+            g_free(type);
             break;
         }
         case MD_BLOCK_FOOTNOTE_DEF: {
@@ -511,6 +711,10 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             flush_inline(ctx);
             pop_parent(ctx);
             break;
+        case MD_BLOCK_ADMONITION:
+            flush_inline(ctx);
+            pop_parent(ctx);
+            break;
         default:
             break;
     }
@@ -529,10 +733,14 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
             g_string_append(buf, "<b>");
             break;
         case MD_SPAN_CODE:
-        case MD_SPAN_LATEXMATH:
-        case MD_SPAN_LATEXMATH_DISPLAY:
             g_string_append(buf,
                 "<span background=\"#2d2d2d\" foreground=\"#e5c07b\">");
+            break;
+        case MD_SPAN_LATEXMATH:
+        case MD_SPAN_LATEXMATH_DISPLAY:
+            ctx->in_math = TRUE;
+            ctx->math_display = (type == MD_SPAN_LATEXMATH_DISPLAY);
+            g_string_truncate(ctx->math_buf, 0);
             break;
         case MD_SPAN_A: {
             const MD_SPAN_A_DETAIL *ad = (const MD_SPAN_A_DETAIL *)detail;
@@ -560,7 +768,7 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
             g_string_append(buf, "<u>");
             break;
         case MD_SPAN_MARK:
-            g_string_append(buf, "<span background=\"#f5c542\" foreground=\"#1e1e1e\">");
+            g_string_append(buf, "<span background=\"#ffd60a\" foreground=\"#1c1c1e\" font_weight=\"bold\">");
             break;
         case MD_SPAN_SUPERSCRIPT:
             g_string_append(buf, "<sup>");
@@ -603,10 +811,18 @@ static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
             g_string_append(buf, "</b>");
             break;
         case MD_SPAN_CODE:
-        case MD_SPAN_LATEXMATH:
-        case MD_SPAN_LATEXMATH_DISPLAY:
             g_string_append(buf, "</span>");
             break;
+        case MD_SPAN_LATEXMATH:
+        case MD_SPAN_LATEXMATH_DISPLAY: {
+            char *math_markup = latex_to_pango_markup(ctx->math_buf->str, ctx->math_display);
+            g_string_append(buf, math_markup);
+            g_free(math_markup);
+            ctx->in_math = FALSE;
+            ctx->math_display = FALSE;
+            g_string_truncate(ctx->math_buf, 0);
+            break;
+        }
         case MD_SPAN_A:
         case MD_SPAN_IMG:
             g_string_append(buf, "</a>");
@@ -636,6 +852,11 @@ static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
 static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdata) {
     MdCtx *ctx = (MdCtx *)userdata;
 
+    if (ctx->in_math || type == MD_TEXT_LATEXMATH) {
+        g_string_append_len(ctx->math_buf, text, (gssize)size);
+        return 0;
+    }
+
     if (ctx->in_code_block) {
         g_string_append_len(ctx->code_buf, text, (gssize)size);
         return 0;
@@ -661,6 +882,88 @@ static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *us
     return 0;
 }
 
+static char *preprocess_alert_markers(const char *markdown) {
+    GString *out = g_string_new(NULL);
+    gboolean in_fence = FALSE;
+    char fence_char = 0;
+    int fence_len = 0;
+    const char *p = markdown;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        gsize len = nl ? (gsize)(nl - p + 1) : strlen(p);
+        gsize content_len = (len > 0 && p[len - 1] == '\n') ? len - 1 : len;
+        gsize pos = 0;
+        int spaces = 0;
+        while (pos < content_len && p[pos] == ' ' && spaces < 4) { pos++; spaces++; }
+        gboolean is_fence_line = FALSE;
+        if (pos < content_len && (p[pos] == '`' || p[pos] == '~')) {
+            char c = p[pos];
+            int run = 0;
+            while (pos + (gsize)run < content_len && p[pos + run] == c) run++;
+            if (run >= 3) {
+                is_fence_line = TRUE;
+                if (!in_fence) { in_fence = TRUE; fence_char = c; fence_len = run; }
+                else if (c == fence_char && run >= fence_len) in_fence = FALSE;
+            }
+        }
+        if (!in_fence && !is_fence_line) {
+            gsize a = pos;
+            gboolean bracket_bang = FALSE;
+            if (a < content_len && p[a] == '!') {
+                a++;
+                if (a < content_len && p[a] == '[') { a++; bracket_bang = TRUE; }
+            } else if (a < content_len && p[a] == '[') {
+                a++;
+                if (a < content_len && p[a] == '!') { a++; bracket_bang = TRUE; }
+            }
+            if (bracket_bang) {
+                gsize tstart = a;
+                while (a < content_len && p[a] != ']') a++;
+                if (a < content_len && p[a] == ']') {
+                    gsize tend = a;
+                    gsize after = a + 1;
+                    while (after < content_len && (p[after] == ' ' || p[after] == '\t')) after++;
+                    gboolean is_alert = (after == content_len);
+                    if (is_alert) {
+                        char *name = g_ascii_strdown(p + tstart, (gssize)(tend - tstart));
+                        if (g_strcmp0(name, "note") && g_strcmp0(name, "tip") &&
+                            g_strcmp0(name, "important") && g_strcmp0(name, "warning") &&
+                            g_strcmp0(name, "caution")) is_alert = FALSE;
+                        if (is_alert) {
+                            char *upper = g_ascii_strup(name, -1);
+                            g_string_append_printf(out, "> [!%s]\n", upper);
+                            g_free(upper);
+                            if (len > content_len) {
+                                p += len;
+                                while (*p) {
+                                    const char *nl2 = strchr(p, '\n');
+                                    gsize len2 = nl2 ? (gsize)(nl2 - p + 1) : strlen(p);
+                                    gsize clen2 = (len2 > 0 && p[len2 - 1] == '\n') ? len2 - 1 : len2;
+                                    gsize k = 0;
+                                    while (k < clen2 && (p[k] == ' ' || p[k] == '\t')) k++;
+                                    if (k == clen2) break;
+                                    g_string_append(out, "> ");
+                                    g_string_append_len(out, p, (gssize)len2);
+                                    p += len2;
+                                }
+                                g_free(name);
+                                continue;
+                            }
+                            g_free(name);
+                            p += len;
+                            continue;
+                        }
+                        g_free(name);
+                    }
+                }
+            }
+        }
+        g_string_append_len(out, p, (gssize)len);
+        p += len;
+    }
+    return g_string_free(out, FALSE);
+}
+
 static void render_markdown_fragment(GtkWidget *parent, const char *markdown) {
     if (!parent || !markdown || !*markdown) return;
 
@@ -669,13 +972,17 @@ static void render_markdown_fragment(GtkWidget *parent, const char *markdown) {
     ctx.parent_stack = g_ptr_array_new();
     ctx.inline_markup = g_string_new(NULL);
     ctx.code_buf = g_string_new(NULL);
+    ctx.math_buf = g_string_new(NULL);
     ctx.list_stack = g_array_new(FALSE, FALSE, sizeof(MdListState));
     g_ptr_array_add(ctx.parent_stack, parent);
 
     MD_PARSER parser = {0};
     parser.abi_version = 0;
     parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
-                   MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML | MD_FLAG_FOOTNOTES;
+                   MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML | MD_FLAG_FOOTNOTES |
+                   MD_FLAG_LATEXMATHSPANS | MD_FLAG_UNDERLINE | MD_FLAG_INSERT |
+                   MD_FLAG_SUPERSCRIPTS | MD_FLAG_SUBSCRIPTS |
+                   MD_FLAG_ADMONITIONS | MD_FLAG_HIGHLIGHT;
     parser.enter_block = on_enter_block;
     parser.leave_block = on_leave_block;
     parser.enter_span = on_enter_span;
@@ -683,12 +990,15 @@ static void render_markdown_fragment(GtkWidget *parent, const char *markdown) {
     parser.text = on_text;
 
     char *prepared = preprocess_kbd(markdown);
-    md_parse(prepared, (MD_SIZE)strlen(prepared), &parser, &ctx);
+    char *alerted = preprocess_alert_markers(prepared);
+    md_parse(alerted, (MD_SIZE)strlen(alerted), &parser, &ctx);
+    g_free(alerted);
     g_free(prepared);
 
     g_free(ctx.code_lang);
     g_string_free(ctx.inline_markup, TRUE);
     g_string_free(ctx.code_buf, TRUE);
+    g_string_free(ctx.math_buf, TRUE);
     g_array_free(ctx.list_stack, TRUE);
     g_ptr_array_free(ctx.parent_stack, TRUE);
 }
