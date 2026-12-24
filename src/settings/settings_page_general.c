@@ -125,10 +125,13 @@ static char *load_system_prompt(void) {
     return content;
 }
 
-static void on_prompt_changed(GtkEditable *editable, gpointer user_data) {
+static void on_prompt_changed(GtkTextBuffer *buffer, gpointer user_data) {
     (void)user_data;
-    const char *text = gtk_editable_get_text(editable);
-    save_system_prompt(text);
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    char *text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+    save_system_prompt(text ? text : "");
+    g_free(text);
 }
 
 static void on_code_line_numbers_toggled(GtkCheckButton *btn, gpointer user_data) {
@@ -183,24 +186,33 @@ GtkWidget *settings_page_general_new(void) {
     gtk_box_append(GTK_BOX(line_row), line_check);
     gtk_box_append(GTK_BOX(box), line_row);
 
-    GtkWidget *prompt_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     GtkWidget *prompt_label = gtk_label_new(i18n_get("system_prompt"));
-    gtk_widget_set_hexpand(prompt_label, TRUE);
     gtk_widget_set_halign(prompt_label, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(box), prompt_label);
 
-    GtkWidget *prompt_entry = gtk_entry_new();
-    text_redraw_connect_editable(prompt_entry);
-    g_signal_connect(prompt_entry, "changed", G_CALLBACK(on_prompt_changed), NULL);
+    GtkWidget *prompt_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(prompt_scroll),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_size_request(prompt_scroll, -1, 96);
+    gtk_widget_set_vexpand(prompt_scroll, TRUE);
+    gtk_widget_add_css_class(prompt_scroll, "prompt-scroll");
+
+    GtkWidget *prompt_view = gtk_text_view_new();
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(prompt_view), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(prompt_view), FALSE);
+    gtk_widget_add_css_class(prompt_view, "prompt-view");
+    text_redraw_connect_text_view(prompt_view);
+    GtkTextBuffer *prompt_buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(prompt_view));
+    g_signal_connect(prompt_buffer, "changed", G_CALLBACK(on_prompt_changed), NULL);
 
     char *saved_prompt = load_system_prompt();
     if (saved_prompt) {
-        gtk_editable_set_text(GTK_EDITABLE(prompt_entry), saved_prompt);
+        gtk_text_buffer_set_text(prompt_buffer, saved_prompt, -1);
         g_free(saved_prompt);
     }
 
-    gtk_box_append(GTK_BOX(prompt_row), prompt_label);
-    gtk_box_append(GTK_BOX(prompt_row), prompt_entry);
-    gtk_box_append(GTK_BOX(box), prompt_row);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(prompt_scroll), prompt_view);
+    gtk_box_append(GTK_BOX(box), prompt_scroll);
 
     return box;
 }

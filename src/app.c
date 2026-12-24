@@ -57,6 +57,7 @@ void app_activate(GtkApplication *app, gpointer user_data) {
     db_load_sessions(db, session_store);
 
     GtkWidget *window = gtk_application_window_new(app);
+    gtk_window_set_icon_name(GTK_WINDOW(window), "wayland");
     g_object_set_data_full(G_OBJECT(window), "chatapi-db", db, close_app_db);
     g_object_set_data_full(G_OBJECT(window), "chatapi-session-store", session_store, g_object_unref);
     gtk_window_set_title(GTK_WINDOW(window), i18n_get("app_title"));

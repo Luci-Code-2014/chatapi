@@ -408,7 +408,7 @@ static void on_factory_setup_main(GtkSignalListItemFactory *factory, GtkListItem
     GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *check = gtk_check_button_new();
     GtkWidget *label = gtk_label_new(NULL);
-    gtk_widget_set_margin_start(label, 10);
+    gtk_widget_set_margin_start(label, 2);
     gtk_widget_set_margin_end(label, 10);
     gtk_widget_add_css_class(check, "multi-check");
     setup_common_item(list_item, hbox, check, label);
@@ -661,6 +661,7 @@ GtkWidget *sidebar_new(GListStore *session_store, sqlite3 *db) {
     g_signal_connect(sel_pinned, "notify::selected", G_CALLBACK(on_selection_changed), sidebar);
 
     GtkWidget *pinned_list_view = gtk_list_view_new(GTK_SELECTION_MODEL(sel_pinned), factory_pinned);
+    gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(pinned_list_view), TRUE);
     gtk_widget_add_css_class(pinned_list_view, "conv-list");
     gtk_widget_set_vexpand(pinned_list_view, FALSE);
     gtk_revealer_set_child(GTK_REVEALER(revealer), pinned_list_view);
@@ -679,6 +680,7 @@ GtkWidget *sidebar_new(GListStore *session_store, sqlite3 *db) {
     g_signal_connect(sel_main, "notify::selected", G_CALLBACK(on_selection_changed), sidebar);
 
     GtkWidget *main_list_view = gtk_list_view_new(GTK_SELECTION_MODEL(sel_main), factory_main);
+    gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(main_list_view), TRUE);
     gtk_widget_add_css_class(main_list_view, "conv-list");
     gtk_widget_set_vexpand(main_list_view, TRUE);
     

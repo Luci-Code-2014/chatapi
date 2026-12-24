@@ -1214,6 +1214,198 @@ static void render_markdown_with_details(GtkWidget *parent, const char *markdown
     }
 }
 
+typedef struct {
+    GString *out;
+    GString *math_buf;
+    gboolean in_math;
+    int table_col;
+} PlainCtx;
+
+static void plain_append_bytes(PlainCtx *ctx, const char *text, gsize size) {
+    for (gsize i = 0; i < size; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 1 && c <= 8) continue;
+        g_string_append_c(ctx->out, (char)c);
+    }
+}
+
+static void plain_ensure_newline(PlainCtx *ctx) {
+    if (ctx->out->len > 0 && ctx->out->str[ctx->out->len - 1] != '\n') {
+        g_string_append_c(ctx->out, '\n');
+    }
+}
+
+static char *strip_pango_markup(const char *markup) {
+    GString *out = g_string_new(NULL);
+    gboolean in_tag = FALSE;
+    for (const char *p = markup ? markup : ""; *p; p++) {
+        if (*p == '<') { in_tag = TRUE; continue; }
+        if (*p == '>') { in_tag = FALSE; continue; }
+        if (!in_tag) g_string_append_c(out, *p);
+    }
+    char *tmp = g_string_free(out, FALSE);
+    GString *plain = g_string_new(NULL);
+    for (const char *p = tmp; *p;) {
+        if (strncmp(p, "&amp;", 5) == 0) { g_string_append_c(plain, '&'); p += 5; }
+        else if (strncmp(p, "&lt;", 4) == 0) { g_string_append_c(plain, '<'); p += 4; }
+        else if (strncmp(p, "&gt;", 4) == 0) { g_string_append_c(plain, '>'); p += 4; }
+        else if (strncmp(p, "&quot;", 6) == 0) { g_string_append_c(plain, '"'); p += 6; }
+        else if (strncmp(p, "&apos;", 6) == 0) { g_string_append_c(plain, '\''); p += 6; }
+        else { g_string_append_c(plain, *p); p++; }
+    }
+    g_free(tmp);
+    return g_string_free(plain, FALSE);
+}
+
+static int plain_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
+    (void)detail;
+    PlainCtx *ctx = (PlainCtx *)userdata;
+    switch (type) {
+        case MD_BLOCK_H:
+        case MD_BLOCK_P:
+        case MD_BLOCK_CODE:
+        case MD_BLOCK_QUOTE:
+        case MD_BLOCK_ADMONITION:
+            if (ctx->out->len > 0) plain_ensure_newline(ctx);
+            break;
+        case MD_BLOCK_LI:
+            if (ctx->out->len > 0) plain_ensure_newline(ctx);
+            g_string_append(ctx->out, "• ");
+            break;
+        case MD_BLOCK_TR:
+            if (ctx->out->len > 0) plain_ensure_newline(ctx);
+            ctx->table_col = 0;
+            break;
+        case MD_BLOCK_TH:
+        case MD_BLOCK_TD:
+            if (ctx->table_col++ > 0) g_string_append(ctx->out, " | ");
+            break;
+        case MD_BLOCK_HR:
+            if (ctx->out->len > 0) plain_ensure_newline(ctx);
+            g_string_append(ctx->out, "---\n");
+            break;
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+            if (ctx->out->len > 0) plain_ensure_newline(ctx);
+            break;
+        default:
+            break;
+    }
+    return 0;
+}
+
+static int plain_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
+    (void)detail;
+    PlainCtx *ctx = (PlainCtx *)userdata;
+    switch (type) {
+        case MD_BLOCK_H:
+        case MD_BLOCK_P:
+        case MD_BLOCK_LI:
+        case MD_BLOCK_CODE:
+        case MD_BLOCK_TR:
+        case MD_BLOCK_QUOTE:
+        case MD_BLOCK_FOOTNOTE_DEF:
+        case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+        case MD_BLOCK_ADMONITION:
+            plain_ensure_newline(ctx);
+            break;
+        default:
+            break;
+    }
+    return 0;
+}
+
+static int plain_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
+    (void)detail;
+    PlainCtx *ctx = (PlainCtx *)userdata;
+    if (type == MD_SPAN_LATEXMATH || type == MD_SPAN_LATEXMATH_DISPLAY) {
+        ctx->in_math = TRUE;
+        g_string_truncate(ctx->math_buf, 0);
+    } else if (type == MD_SPAN_IMG) {
+        g_string_append(ctx->out, "🖼 ");
+    }
+    return 0;
+}
+
+static int plain_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
+    (void)detail;
+    PlainCtx *ctx = (PlainCtx *)userdata;
+    if (type == MD_SPAN_LATEXMATH || type == MD_SPAN_LATEXMATH_DISPLAY) {
+        char *markup = latex_to_pango_markup(ctx->math_buf->str,
+                                             type == MD_SPAN_LATEXMATH_DISPLAY);
+        char *text = strip_pango_markup(markup);
+        g_string_append(ctx->out, text);
+        g_free(text);
+        g_free(markup);
+        ctx->in_math = FALSE;
+        g_string_truncate(ctx->math_buf, 0);
+    }
+    return 0;
+}
+
+static int plain_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdata) {
+    PlainCtx *ctx = (PlainCtx *)userdata;
+    if (ctx->in_math || type == MD_TEXT_LATEXMATH) {
+        g_string_append_len(ctx->math_buf, text, (gssize)size);
+        return 0;
+    }
+    switch (type) {
+        case MD_TEXT_NULLCHAR:
+            break;
+        case MD_TEXT_BR:
+            g_string_append_c(ctx->out, '\n');
+            break;
+        case MD_TEXT_SOFTBR:
+            g_string_append_c(ctx->out, ' ');
+            break;
+        case MD_TEXT_ENTITY:
+            if (size == 5 && strncmp(text, "&amp;", 5) == 0) g_string_append_c(ctx->out, '&');
+            else if (size == 4 && strncmp(text, "&lt;", 4) == 0) g_string_append_c(ctx->out, '<');
+            else if (size == 4 && strncmp(text, "&gt;", 4) == 0) g_string_append_c(ctx->out, '>');
+            else if (size == 6 && strncmp(text, "&quot;", 6) == 0) g_string_append_c(ctx->out, '"');
+            else if (size == 5 && strncmp(text, "&nbsp;", 5) == 0) g_string_append_c(ctx->out, ' ');
+            else plain_append_bytes(ctx, text, size);
+            break;
+        default:
+            plain_append_bytes(ctx, text, size);
+            break;
+    }
+    return 0;
+}
+
+char *markdown_to_plain_text(const char *markdown) {
+    if (!markdown || !*markdown) return g_strdup("");
+    char *prepared = preprocess_kbd(markdown);
+    char *alerted = preprocess_alert_markers(prepared);
+
+    PlainCtx ctx = {0};
+    ctx.out = g_string_new(NULL);
+    ctx.math_buf = g_string_new(NULL);
+
+    MD_PARSER parser = {0};
+    parser.abi_version = 0;
+    parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
+                   MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML | MD_FLAG_FOOTNOTES |
+                   MD_FLAG_LATEXMATHSPANS | MD_FLAG_UNDERLINE | MD_FLAG_INSERT |
+                   MD_FLAG_SUPERSCRIPTS | MD_FLAG_SUBSCRIPTS |
+                   MD_FLAG_ADMONITIONS | MD_FLAG_HIGHLIGHT;
+    parser.enter_block = plain_enter_block;
+    parser.leave_block = plain_leave_block;
+    parser.enter_span = plain_enter_span;
+    parser.leave_span = plain_leave_span;
+    parser.text = plain_text;
+    md_parse(alerted, (MD_SIZE)strlen(alerted), &parser, &ctx);
+
+    g_string_free(ctx.math_buf, TRUE);
+    g_free(alerted);
+    g_free(prepared);
+
+    char *result = g_string_free(ctx.out, FALSE);
+    char *trimmed = g_strstrip(result);
+    char *final = g_strdup(trimmed);
+    g_free(result);
+    return final;
+}
+
 GtkWidget *markdown_view_new(void) {
     GtkWidget *view = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(view, "md-view");

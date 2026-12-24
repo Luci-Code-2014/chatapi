@@ -1,0 +1,20 @@
+[Desktop Entry]
+Categories=Network;Chat;Utility;
+Comment[zh_CN]=ChatAPI desktop chat client
+Comment=ChatAPI desktop chat client
+Exec=sh -c 'dir=$(dirname "$1"); if [ -x "$dir/build/chatapi" ]; then exec "$dir/build/chatapi"; fi; exec "/home/luci/chatapi/build/chatapi"' sh %k
+GenericName[zh_CN]=
+GenericName=
+Icon=wayland
+MimeType=
+Name[zh_CN]=ChatAPI
+Name=ChatAPI
+Path=
+StartupNotify=true
+StartupWMClass=chatapi
+Terminal=false
+TerminalOptions=
+Type=Application
+Version=1.0
+X-KDE-SubstituteUID=false
+X-KDE-Username=

@@ -55,5 +55,7 @@
     "http_error_504": "网关超时，请稍后重试。",
     "http_error_unknown": "请求失败。",
     "details": "详情",
-    "regenerate": "重新生成"
+    "regenerate": "重新生成",
+    "copy_plain": "复制",
+    "copy_raw": "复制原文本"
 }

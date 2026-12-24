@@ -55,5 +55,7 @@
     "http_error_504": "Gateway timeout. Please try again later.",
     "http_error_unknown": "Request failed.",
     "details": "Details",
-    "regenerate": "Regenerate"
+    "regenerate": "Regenerate",
+    "copy_plain": "Copy",
+    "copy_raw": "Copy Markdown"
 }
