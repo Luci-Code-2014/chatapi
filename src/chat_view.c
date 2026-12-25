@@ -56,7 +56,7 @@ static gboolean scroll_animation_tick(GtkWidget *widget, GdkFrameClock *frame_cl
     double max_value = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
     if (max_value < 0) max_value = 0;
     anim->target = max_value;
-    double elapsed_ms = (now - anim->start_time) / 1000.0;
+    double elapsed_ms = (double)(now - anim->start_time) / 1000.0;
     double progress = elapsed_ms / (double)anim->duration_ms;
     if (progress >= 1.0) {
         scrolling_to_bottom = TRUE;
@@ -118,7 +118,7 @@ static void on_msg_adjustment_value_changed(GtkAdjustment *adj, gpointer user_da
     if (scrolling_to_bottom) return;
     double max_value = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
     if (max_value < 0) max_value = 0;
-    if (last_scroll_max < 0 || max_value != last_scroll_max) {
+    if (last_scroll_max < 0 || fabs(max_value - last_scroll_max) > 0.001) {
         last_scroll_max = max_value;
         return;
     }

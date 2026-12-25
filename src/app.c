@@ -32,8 +32,8 @@ static void on_paned_position_changed(GObject *object, GParamSpec *pspec, gpoint
     int total_width = gtk_widget_get_width(GTK_WIDGET(paned));
     if (total_width <= 0) return;
 
-    int min_pos = total_width * 0.10;
-    int max_pos = total_width * 0.60;
+    int min_pos = (int)(total_width * 0.10);
+    int max_pos = (int)(total_width * 0.60);
     int current_pos = gtk_paned_get_position(paned);
 
     if (current_pos < min_pos) gtk_paned_set_position(paned, min_pos);

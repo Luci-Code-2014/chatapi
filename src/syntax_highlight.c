@@ -24,42 +24,23 @@ static GRegex *regex_cache[LANG_COUNT] = {0};
 static GHashTable *keyword_cache = NULL;
 
 static const char *keyword_list_for(LangKind kind) {
-    switch (kind) {
-        case LANG_C:
-            return "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while "
-                   "bool true false null nullptr class public private protected virtual override final abstract interface extends implements new delete try catch throw throws finally namespace using template typename friend operator this super import package var let function async await yield export from as typeof instanceof in dynamic def lambda pass elif except raise with global nonlocal assert del "
-                   "fn mut impl trait pub mod match loop where crate use self Self type "
-                   "func defer go chan select range map "
-                   "String byte sbyte short ushort uint ulong decimal object "
-                   "val fun when object companion data sealed open internal lateinit suspend "
-                   "let unsafe";
-        case LANG_JS:
-            return "break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await static get set of from true false null undefined interface type enum namespace declare public private protected readonly abstract implements require module";
-        case LANG_PYTHON:
-            return "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self";
-        case LANG_SHELL:
-            return "if then else elif fi for while until do done case esac function select in local export readonly declare typeset unset shift return exit break continue source alias trap set eval exec test true false";
-        case LANG_RUBY:
-            return "alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require include extend attr_accessor attr_reader attr_writer";
-        case LANG_SQL:
-            return "select from where insert into values update set delete create alter drop table index view trigger procedure function database schema join left right inner outer full cross on group by order having limit offset union all distinct as and or not null is in like between exists case when then else end primary key foreign references unique constraint default check asc desc count sum avg min max coalesce cast";
-        case LANG_JSON:
-        case LANG_YAML:
-            return "true false null yes no on off";
-        case LANG_MERMAID:
-            return "graph flowchart sequenceDiagram classDiagram stateDiagram erDiagram gantt pie journey mindmap subgraph end participant actor Note loop alt else opt par and classDef style click linkSection direction TB TD BT RL LR";
-        default:
-            return "if else for while do switch case break continue return class struct enum interface public private protected static const let var function def import from export new delete try catch finally throw true false null nullptr void int float double char bool string";
-    }
+    if (kind == LANG_C) return "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while "
+        "bool true false null nullptr class public private protected virtual override final abstract interface extends implements new delete try catch throw throws finally namespace using template typename friend operator this super import package var let function async await yield export from as typeof instanceof in dynamic def lambda pass elif except raise with global nonlocal assert del "
+        "fn mut impl trait pub mod match loop where crate use self Self type func defer go chan select range map String byte sbyte short ushort uint ulong decimal object val fun when object companion data sealed open internal lateinit suspend let unsafe";
+    if (kind == LANG_JS) return "break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await static get set of from true false null undefined interface type enum namespace declare public private protected readonly abstract implements require module";
+    if (kind == LANG_PYTHON) return "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self";
+    if (kind == LANG_SHELL) return "if then else elif fi for while until do done case esac function select in local export readonly declare typeset unset shift return exit break continue source alias trap set eval exec test true false";
+    if (kind == LANG_RUBY) return "alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require include extend attr_accessor attr_reader attr_writer";
+    if (kind == LANG_SQL) return "select from where insert into values update set delete create alter drop table index view trigger procedure function database schema join left right inner outer full cross on group by order having limit offset union all distinct as and or not null is in like between exists case when then else end primary key foreign references unique constraint default check asc desc count sum avg min max coalesce cast";
+    if (kind == LANG_JSON || kind == LANG_YAML) return "true false null yes no on off";
+    if (kind == LANG_MERMAID) return "graph flowchart sequenceDiagram classDiagram stateDiagram erDiagram gantt pie journey mindmap subgraph end participant actor Note loop alt else opt par and classDef style click linkSection direction TB TD BT RL LR";
+    return "if else for while do switch case break continue return class struct enum interface public private protected static const let var function def import from export new delete try catch finally throw true false null nullptr void int float double char bool string";
 }
 
 static GHashTable *keywords_for(LangKind kind) {
-    if (!keyword_cache) {
-        keyword_cache = g_hash_table_new(g_direct_hash, g_direct_equal);
-    }
+    if (!keyword_cache) keyword_cache = g_hash_table_new(g_direct_hash, g_direct_equal);
     GHashTable *set = g_hash_table_lookup(keyword_cache, GINT_TO_POINTER(kind));
     if (set) return set;
-
     set = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     char **words = g_strsplit(keyword_list_for(kind), " ", -1);
     for (int i = 0; words[i]; i++) {
@@ -124,26 +105,13 @@ static LangKind detect_language(const char *lang) {
 }
 
 static const char *comment_pattern_for(LangKind kind) {
-    switch (kind) {
-        case LANG_PYTHON:
-        case LANG_SHELL:
-        case LANG_RUBY:
-        case LANG_YAML:
-            return "#[^\\n]*";
-        case LANG_SQL:
-            return "--[^\\n]*|/\\*[\\s\\S]*?\\*/";
-        case LANG_HTML:
-            return "<!--[\\s\\S]*?-->";
-        case LANG_CSS:
-            return "/\\*[\\s\\S]*?\\*/";
-        case LANG_C:
-        case LANG_JS:
-            return "//[^\\n]*|/\\*[\\s\\S]*?\\*/";
-        case LANG_JSON:
-            return "(?!x)x";
-        default:
-            return "//[^\\n]*|/\\*[\\s\\S]*?\\*/|#[^\\n]*";
-    }
+    if (kind == LANG_PYTHON || kind == LANG_SHELL || kind == LANG_RUBY || kind == LANG_YAML) return "#[^\\n]*";
+    if (kind == LANG_SQL) return "--[^\\n]*|/\\*[\\s\\S]*?\\*/";
+    if (kind == LANG_HTML) return "<!--[\\s\\S]*?-->";
+    if (kind == LANG_CSS) return "/\\*[\\s\\S]*?\\*/";
+    if (kind == LANG_C || kind == LANG_JS) return "//[^\\n]*|/\\*[\\s\\S]*?\\*/";
+    if (kind == LANG_JSON) return "(?!x)x";
+    return "//[^\\n]*|/\\*[\\s\\S]*?\\*/|#[^\\n]*";
 }
 
 static const char *string_pattern_for(LangKind kind) {
@@ -162,16 +130,10 @@ static const char *string_pattern_for(LangKind kind) {
 }
 
 static const char *extra_pattern_for(LangKind kind) {
-    switch (kind) {
-        case LANG_C:
-            return "(?m)^[ \\t]*#[^\\n]*";
-        case LANG_CSS:
-            return "#[0-9a-fA-F]{3,8}\\b";
-        case LANG_HTML:
-            return "</?[A-Za-z][A-Za-z0-9:-]*";
-        default:
-            return "(?!x)x";
-    }
+    if (kind == LANG_C) return "(?m)^[ \\t]*#[^\\n]*";
+    if (kind == LANG_CSS) return "#[0-9a-fA-F]{3,8}\\b";
+    if (kind == LANG_HTML) return "</?[A-Za-z][A-Za-z0-9:-]*";
+    return "(?!x)x";
 }
 
 static GRegex *regex_for(LangKind kind) {
@@ -184,10 +146,9 @@ static GRegex *regex_for(LangKind kind) {
     const char *ident = (kind == LANG_HTML)
         ? "[A-Za-z_:][A-Za-z0-9_:.-]*"
         : "[A-Za-z_$][A-Za-z0-9_$]*";
-    const char *ident_extra = (kind == LANG_HTML) ? "" : "";
 
-    char *pattern = g_strdup_printf("(%s)|(%s)|(%s)|(%s)|(%s)%s",
-                                    comment, string, number, ident, extra, ident_extra);
+    char *pattern = g_strdup_printf("(%s)|(%s)|(%s)|(%s)|(%s)",
+                                    comment, string, number, ident, extra);
     GError *error = NULL;
     GRegex *re = g_regex_new(pattern, G_REGEX_OPTIMIZE, 0, &error);
     if (!re) {

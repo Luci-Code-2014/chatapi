@@ -42,7 +42,7 @@ typedef struct {
 } MdCtx;
 
 static GtkWidget *current_parent(MdCtx *ctx) {
-    guint n = ctx->parent_stack->len;
+    gsize n = ctx->parent_stack->len;
     if (n == 0) return ctx->root;
     return g_ptr_array_index(ctx->parent_stack, n - 1);
 }
@@ -52,8 +52,9 @@ static void push_parent(MdCtx *ctx, GtkWidget *widget) {
 }
 
 static void pop_parent(MdCtx *ctx) {
-    if (ctx->parent_stack->len > 0) {
-        g_ptr_array_set_size(ctx->parent_stack, ctx->parent_stack->len - 1);
+    guint len = ctx->parent_stack->len;
+    if (len > 0) {
+        g_ptr_array_set_size(ctx->parent_stack, (gint)(len - 1u));
     }
 }
 
@@ -179,7 +180,7 @@ static char *preprocess_kbd(const char *markdown) {
     GString *out = g_string_new(NULL);
     gboolean in_fence = FALSE;
     char fence_char = 0;
-    int fence_len = 0;
+    gsize fence_len = 0;
     const char *p = markdown;
     while (*p) {
         const char *nl = strchr(p, '\n');
@@ -195,8 +196,8 @@ static char *preprocess_kbd(const char *markdown) {
         gboolean is_fence_line = FALSE;
         if (pos < content_len && (p[pos] == '`' || p[pos] == '~')) {
             char c = p[pos];
-            int run = 0;
-            while (pos + (gsize)run < content_len && p[pos + run] == c) run++;
+            gsize run = 0;
+            while (pos + run < content_len && p[pos + run] == c) run++;
             if (run >= 3) {
                 is_fence_line = TRUE;
                 if (!in_fence) {
@@ -537,6 +538,9 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             push_parent(ctx, content);
             break;
         }
+        case MD_BLOCK_HTML:
+        case MD_BLOCK_BLANK:
+            break;
         case MD_BLOCK_HR: {
             flush_inline(ctx);
             GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
@@ -581,14 +585,14 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             const MD_BLOCK_ADMONITION_DETAIL *ad = (const MD_BLOCK_ADMONITION_DETAIL *)detail;
             char *type_raw = ad ? attribute_to_string(&ad->type) : g_strdup("note");
             g_strstrip(type_raw);
-            char *type = g_ascii_strdown(type_raw, -1);
+            char *ad_type = g_ascii_strdown(type_raw, -1);
             const char *icon = "ℹ";
             const char *color = "#64d2ff";
-            if (g_strcmp0(type, "tip") == 0) { icon = "💡"; color = "#30d158"; }
-            else if (g_strcmp0(type, "important") == 0) { icon = "❗"; color = "#bf5af2"; }
-            else if (g_strcmp0(type, "warning") == 0) { icon = "⚠"; color = "#ff9f0a"; }
-            else if (g_strcmp0(type, "caution") == 0) { icon = "⛔"; color = "#ff453a"; }
-            char *upper = g_ascii_strup(type, -1);
+            if (g_strcmp0(ad_type, "tip") == 0) { icon = "💡"; color = "#30d158"; }
+            else if (g_strcmp0(ad_type, "important") == 0) { icon = "❗"; color = "#bf5af2"; }
+            else if (g_strcmp0(ad_type, "warning") == 0) { icon = "⚠"; color = "#ff9f0a"; }
+            else if (g_strcmp0(ad_type, "caution") == 0) { icon = "⛔"; color = "#ff453a"; }
+            char *upper = g_ascii_strup(ad_type, -1);
             char *escaped_type = g_markup_escape_text(upper, -1);
             char *title_markup = g_strdup_printf(
                 "<span foreground=\"%s\" font_weight=\"bold\">%s %s</span>",
@@ -598,7 +602,7 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
 
             GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
             gtk_widget_add_css_class(box, "md-admonition");
-            char *type_class = g_strdup_printf("md-admonition-%s", type);
+            char *type_class = g_strdup_printf("md-admonition-%s", ad_type);
             gtk_widget_add_css_class(box, type_class);
             g_free(type_class);
             GtkWidget *title = gtk_label_new(NULL);
@@ -610,7 +614,7 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             gtk_box_append(GTK_BOX(current_parent(ctx)), box);
             push_parent(ctx, box);
             g_free(type_raw);
-            g_free(type);
+            g_free(ad_type);
             break;
         }
         case MD_BLOCK_FOOTNOTE_DEF: {
@@ -703,6 +707,10 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
             ctx->in_table_cell = FALSE;
             ctx->table_header_cell = FALSE;
             break;
+        case MD_BLOCK_DOC:
+        case MD_BLOCK_HTML:
+        case MD_BLOCK_BLANK:
+            break;
         case MD_BLOCK_FOOTNOTE_DEF_SECTION:
             flush_inline(ctx);
             pop_parent(ctx);
@@ -726,6 +734,9 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
     GString *buf = ctx->inline_markup;
 
     switch (type) {
+        case MD_SPAN_WIKILINK:
+        case MD_SPAN_SPOILER:
+            break;
         case MD_SPAN_EM:
             g_string_append(buf, "<i>");
             break;
@@ -804,6 +815,10 @@ static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
     GString *buf = ctx->inline_markup;
 
     switch (type) {
+        case MD_SPAN_WIKILINK:
+        case MD_SPAN_SPOILER:
+        case MD_SPAN_FOOTNOTE_REF:
+            break;
         case MD_SPAN_EM:
             g_string_append(buf, "</i>");
             break;
@@ -863,6 +878,12 @@ static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *us
     }
 
     switch (type) {
+        case MD_TEXT_NORMAL:
+        case MD_TEXT_CODE:
+        case MD_TEXT_HTML:
+        case MD_TEXT_LATEXMATH:
+            append_escaped_with_kbd(ctx->inline_markup, text, size);
+            break;
         case MD_TEXT_NULLCHAR:
             g_string_append(ctx->inline_markup, "\xEF\xBF\xBD");
             break;
@@ -886,7 +907,7 @@ static char *preprocess_alert_markers(const char *markdown) {
     GString *out = g_string_new(NULL);
     gboolean in_fence = FALSE;
     char fence_char = 0;
-    int fence_len = 0;
+    gsize fence_len = 0;
     const char *p = markdown;
     while (*p) {
         const char *nl = strchr(p, '\n');
@@ -898,8 +919,8 @@ static char *preprocess_alert_markers(const char *markdown) {
         gboolean is_fence_line = FALSE;
         if (pos < content_len && (p[pos] == '`' || p[pos] == '~')) {
             char c = p[pos];
-            int run = 0;
-            while (pos + (gsize)run < content_len && p[pos + run] == c) run++;
+            gsize run = 0;
+            while (pos + run < content_len && p[pos + run] == c) run++;
             if (run >= 3) {
                 is_fence_line = TRUE;
                 if (!in_fence) { in_fence = TRUE; fence_char = c; fence_len = run; }
@@ -1031,7 +1052,7 @@ static GRegex *get_summary_regex(void) {
 static gboolean position_in_code_fence(const char *markdown, gint pos) {
     gboolean in_fence = FALSE;
     char fence_char = 0;
-    int fence_len = 0;
+    gsize fence_len = 0;
     gint i = 0;
     while (markdown[i] && i < pos) {
         gint line_start = i;
@@ -1047,8 +1068,8 @@ static gboolean position_in_code_fence(const char *markdown, gint pos) {
         }
         if (p < line_end && (markdown[p] == '`' || markdown[p] == '~')) {
             char c = markdown[p];
-            int run = 0;
-            while (p + run < line_end && markdown[p + run] == c) run++;
+            gsize run = 0;
+            while (p + (gint)run < line_end && markdown[p + (gint)run] == c) run++;
             if (run >= 3) {
                 if (!in_fence) {
                     in_fence = TRUE;
@@ -1287,6 +1308,16 @@ static int plain_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_FOOTNOTE_DEF_SECTION:
             if (ctx->out->len > 0) plain_ensure_newline(ctx);
             break;
+        case MD_BLOCK_DOC:
+        case MD_BLOCK_UL:
+        case MD_BLOCK_OL:
+        case MD_BLOCK_HTML:
+        case MD_BLOCK_TABLE:
+        case MD_BLOCK_THEAD:
+        case MD_BLOCK_TBODY:
+        case MD_BLOCK_FOOTNOTE_DEF:
+        case MD_BLOCK_BLANK:
+            break;
         default:
             break;
     }
@@ -1307,6 +1338,18 @@ static int plain_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         case MD_BLOCK_FOOTNOTE_DEF_SECTION:
         case MD_BLOCK_ADMONITION:
             plain_ensure_newline(ctx);
+            break;
+        case MD_BLOCK_DOC:
+        case MD_BLOCK_UL:
+        case MD_BLOCK_OL:
+        case MD_BLOCK_HR:
+        case MD_BLOCK_HTML:
+        case MD_BLOCK_TABLE:
+        case MD_BLOCK_THEAD:
+        case MD_BLOCK_TBODY:
+        case MD_BLOCK_TH:
+        case MD_BLOCK_TD:
+        case MD_BLOCK_BLANK:
             break;
         default:
             break;
@@ -1349,6 +1392,12 @@ static int plain_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void 
         return 0;
     }
     switch (type) {
+        case MD_TEXT_NORMAL:
+        case MD_TEXT_CODE:
+        case MD_TEXT_HTML:
+        case MD_TEXT_LATEXMATH:
+            plain_append_bytes(ctx, text, size);
+            break;
         case MD_TEXT_NULLCHAR:
             break;
         case MD_TEXT_BR:

@@ -23,6 +23,7 @@ enum {
 
 static guint signals[N_SIGNALS];
 
+GType i18n_manager_get_type(void);
 G_DEFINE_TYPE(I18nManager, i18n_manager, G_TYPE_OBJECT)
 static void load_font_from_json(void);
 
@@ -243,7 +244,8 @@ void i18n_init(void) {
     apply_gtk_theme_preference();
     if (!current_lang) {
         const char *env = g_getenv("LANG");
-        current_lang = g_strdup((env && strncmp(env, "zh", 2) == 0) ? "zh" : "zh");
+        (void)env;
+        current_lang = g_strdup("zh");
     }
     load_glass_setting();
     load_translations(current_lang);

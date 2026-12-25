@@ -528,14 +528,14 @@ static void on_batch_delete(GtkButton *btn, gpointer user_data) {
     sqlite3 *db = g_object_get_data(G_OBJECT(sidebar), "db");
     gboolean deleted_current = FALSE;
 
-    for (gint i = (gint)g_list_model_get_n_items(G_LIST_MODEL(store)) - 1; i >= 0; i--) {
-        ChatSession *s = g_list_model_get_item(G_LIST_MODEL(store), i);
+    for (guint i = g_list_model_get_n_items(G_LIST_MODEL(store)); i > 0; i--) {
+        ChatSession *s = g_list_model_get_item(G_LIST_MODEL(store), i - 1);
         if (chat_session_get_selected(s)) {
             if (chat_view_is_current_session(chat_session_get_id(s))) {
                 deleted_current = TRUE;
             }
             db_delete_session(db, s);
-            g_list_store_remove(store, i);
+            g_list_store_remove(store, i - 1);
         }
         g_object_unref(s);
     }
